@@ -1,5 +1,5 @@
 {
-  // THE flow of this application behind key 1 ("project details"): a caller asks about what is linked to them in the client's real database (ConnectionStrings:Projects, read only).
+  // THE flow of this application behind key 1 ("project details"): a caller asks about what is linked to them in the business database (ConnectionStrings:Projects, read only).
   // The caller is a USER of that database. Below the user there are PROJECTS, and below each project the equipment, the assets, the tests and the issues.
   //
   // THE RULE (26 Nov 2026): the AI never writes or assembles a query, and no copy of a caller's data is made. Every query below is a TEMPLATE we wrote. The AI only names one

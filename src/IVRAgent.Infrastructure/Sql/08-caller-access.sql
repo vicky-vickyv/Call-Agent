@@ -1,6 +1,6 @@
 -- Who may call and prove it: the application's OWN list of callers, one row per phone number. Run in the "Call Agent" database. Safe to run again.
 --
--- The client's real database (read only, ConnectionStrings:Projects) has the users, but no phone number and no passcode for any of them. This table is the missing link, and
+-- The business database (read only, ConnectionStrings:Projects) has the users, but no phone number and no passcode for any of them. This table is the missing link, and
 -- nothing more: it holds the number, the user's id in the real database, and the passcode as a salted hash. NO copy of the user's data: the name and the projects are always
 -- read live from the real database.
 --
