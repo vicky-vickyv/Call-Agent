@@ -1,0 +1,343 @@
+{
+  // THE flow behind key 4 ("quotes"): a member of the Sales staff asks about the QUOTES in the Sales database (ConnectionStrings:Sales, read only), the vendors' quotes for them and
+  // their status. Built like tracking_desk (key 1): the caller is recognised by the number, verified with a passcode, and then everything is read from the database.
+  //
+  //   quote (Quotes) -> status (QuoteStatus: the QUOTE status)         -> vendor quotes (VendorQuotes, 0 to 2 per quote) -> vendor (Vendors), VENDOR QUOTE status (VendorQuoteStatus)
+  //   The two statuses are two different lists: the agent always says which one it means. Prices, totals and vendor quote numbers are never read (decision of 2026-11-12),
+  //   dates before 2020 are dirty data and are never returned, archived quotes are not seen, Quotes.IsCompleted (true on every row) is never used.
+  //
+  // Who is calling: the application's OWN list of callers (dbo.CallerAccess in the Call Agent database, realm 'Sales': Data/sql/15-caller-access-realm.sql). The caller is a USER of the Sales
+  // database (dbo.Users, by Net_UserID). The recognising queries below are the SAME as in front_desk, which starts the call and runs them once (what they find is kept across the key press):
+  // the values are named known_sales_* so they never meet the ones of the first database (known_user_id). The passcode is checked against dbo.CallerAccess (realm Sales); once verified,
+  // @sales_user_id is remembered and EVERY lookup needs it (each checks that the staff member is still active), so nothing is read for a caller who is not verified.
+  // Every verified staff member sees all active quotes (the Sales users have no user groups to narrow it down).
+  // Prefetched with the verification (small on purpose: the prompt keeps about 9,000 characters of lookups): the totals, the two status lists, the vendors with the most vendor quotes and
+  // the newest 10 quotes. Everything else is a lookup with an argument.
+  // Hot-reloaded: save it while the app runs and the NEXT call uses the new version. Format and rules: Flows/README.md
+  "agent": "quotes_desk",
+  "title": "Quotes",
+  "description": "Recognises a Sales staff member by the number, verifies them with a passcode, then tells them about the quotes, the vendors' quotes and their status.",
+  "organization": "our company",
+  "knowledge": "About: The assistant is an AI that answers the phone for our company. Never say a company, organisation or product name: there is none to say.\nWhat is not known: Do not describe what the company does or sells and do not give prices, hours or an address: you do not have them. Say so.",
+  "persona": {
+    "greeting": "Hi, this is {persona}, an AI assistant. How can I help you today?",
+    "voice": "aura-2-thalia-en"
+  },
+  "typedAnswer": {
+    "query": "verify_passcode",
+    "argument": "passcode",
+    "say": "You're verified[, {known_sales_first_name}]. There are {quotes_summary.quotes:active quote|active quotes} and {quotes_summary.vendor_quotes:vendor quote|vendor quotes}. What would you like to know?"
+  },
+  "followUp": {
+    "when": "sales_user_id",
+    "lines": [
+      "What else would you like to know?",
+      "Anything about a vendor, or the status of a quote?",
+      "Would you like to hear about another quote?"
+    ]
+  },
+  // what the model is told when a lookup finds nothing: only a verified caller's lookups run, and for them "no vendor quotes" is an answer, never a reason to offer a message
+  // A message left for the team ends the call: the caller hears the passedOn line (with the goodbye) and the line is hung up.
+  "endAfterMessage": true,
+  "messages": {
+    "passedOn": "I've passed your message to the team, and someone will get back to you. Goodbye.",
+    "notFound": "Nothing was found, and that IS the answer: tell the caller in one short sentence (with the quote number when it is about one quote) and offer the next step. Do not offer to leave a message, note a request or pass anything to the team. Never guess or make something up."
+  },
+  "capabilities": {
+    "can": [
+      "You can tell a verified caller about the quotes (how many there are, their status, the newest, one quote by its number, the quotes of a client or a piece of equipment) and about the vendors' quotes for them (which vendor, the vendor quote status, when it was sent and accepted), and narrow any of that down step by step."
+    ],
+    "cannot": [
+      "You cannot transfer the call to a person, and you cannot change or create anything: you can only read out what the lookups return. You never give prices, totals or the numbers of the vendors' quotes: you do not have them."
+    ]
+  },
+  "queries": [
+    {
+      "name": "recognise_caller",
+      "realm": "Sales",
+      "describe": "finds the staff member whose phone number is the one this call comes from (the application's own list of callers: dbo.CallerAccess, realm Sales)",
+      "sql": "SELECT TOP (2) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND a.Realm = 'Sales' AND a.Last10 = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10)",
+      "know": {
+        "known_sales_user_id": "user_id"
+      }
+    },
+    {
+      "name": "recognise_user",
+      "connection": "Sales",
+      "realm": "Sales",
+      "describe": "reads the staff member's first name from the Sales database (read only)",
+      "sql": "SELECT TOP (1) LTRIM(RTRIM(u.FirstName)) AS first_name FROM dbo.Users u WHERE u.Net_UserID = @known_sales_user_id AND u.IsActive = 1",
+      "know": {
+        "known_sales_first_name": "first_name"
+      }
+    },
+    {
+      "name": "verify_passcode",
+      "describe": "verifies a caller whose number is on file: only the passcode (only after the caller has said it). NEVER ask for the passcode, and never use this, when the call state does not say the number is ON FILE",
+      "sql": "SELECT TOP (1) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND a.Realm = 'Sales' AND a.ProjectsUserId = @known_sales_user_id AND @passcode = @sharedPasscode",
+      "args": [
+        {
+          "name": "passcode",
+          "describe": "the passcode the caller says, digits only",
+          "kind": "digits"
+        }
+      ],
+      "remember": {
+        "sales_user_id": "user_id"
+      },
+      "onVerified": [
+        "quotes_summary",
+        "quote_status_counts",
+        "vendor_quote_status_counts",
+        "vendor_summary",
+        "quotes_recent"
+      ],
+      "maxAttempts": 3,
+      "attemptGroup": "verify"
+    },
+    {
+      "name": "quotes_summary",
+      "connection": "Sales",
+      "describe": "for a verified caller: how many active quotes there are, how many vendor quotes belong to them, how many of those have no vendor yet (without_vendor), and how many quotes have no vendor quote at all (quotes_without_vendor_quote) (the first answer to 'how are the quotes', 'how many quotes' or an overview)",
+      "sql": "SELECT (SELECT COUNT(*) FROM dbo.Quotes q WHERE ISNULL(q.IsArchieved, 0) = 0) AS quotes, (SELECT COUNT(*) FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID WHERE ISNULL(q.IsArchieved, 0) = 0) AS vendor_quotes, (SELECT COUNT(*) FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID WHERE ISNULL(q.IsArchieved, 0) = 0 AND v.VendorID IS NULL) AS without_vendor, (SELECT COUNT(*) FROM dbo.Quotes q WHERE ISNULL(q.IsArchieved, 0) = 0 AND NOT EXISTS (SELECT 1 FROM dbo.VendorQuotes vq WHERE vq.QuoteID = q.QuoteID)) AS quotes_without_vendor_quote WHERE EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1)",
+      "maxRows": 1
+    },
+    {
+      "name": "quote_status_counts",
+      "connection": "Sales",
+      "describe": "for a verified caller: how many active quotes have each QUOTE status, and the total (the status of the quote itself, not of a vendor's quote)",
+      "sql": "SELECT TOP (12) CASE WHEN GROUPING(x.status) = 1 THEN 'all active quotes' ELSE x.status END AS quote_status, COUNT(*) AS quotes FROM (SELECT COALESCE(s.StatusType, 'no status on file') AS status FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1)) x GROUP BY GROUPING SETS ((x.status), ()) ORDER BY GROUPING(x.status) DESC, COUNT(*) DESC",
+      "maxRows": 12
+    },
+    {
+      "name": "vendor_quote_status_counts",
+      "connection": "Sales",
+      "describe": "for a verified caller: how many vendor quotes (a vendor's quote for one of the quotes) have each VENDOR QUOTE status, and the total",
+      "sql": "SELECT TOP (12) CASE WHEN GROUPING(x.status) = 1 THEN 'all vendor quotes' ELSE x.status END AS vendor_quote_status, COUNT(*) AS vendor_quotes FROM (SELECT COALESCE(vs.VendorQuoteStatusName, 'no status on file') AS status FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1)) x GROUP BY GROUPING SETS ((x.status), ()) ORDER BY GROUPING(x.status) DESC, COUNT(*) DESC",
+      "maxRows": 12
+    },
+    {
+      "name": "vendor_summary",
+      "connection": "Sales",
+      "keyterms": "vendor",
+      "describe": "for a verified caller: the vendors that have the most vendor quotes, with how many each has (vendor quotes with no vendor yet are not here: quotes_summary counts them). These are totals per vendor: they do NOT say which vendor quoted a particular quote (use vendor_quotes_for_quote for that)",
+      "sql": "SELECT TOP (10) x.vendor, x.vendor_quotes FROM (SELECT v.VendorName AS vendor, COUNT(*) AS vendor_quotes FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND v.VendorID IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) GROUP BY v.VendorName) x ORDER BY x.vendor_quotes DESC, x.vendor",
+      "maxRows": 10
+    },
+    {
+      "name": "quotes_recent",
+      "connection": "Sales",
+      "describe": "for a verified caller: the newest active quotes (up to 10), each with its number, date, QUOTE status, client, equipment and service type",
+      "sql": "SELECT TOP (10) q.QuoteID AS quote, CASE WHEN q.QuoteDate >= '20200101' THEN CONVERT(varchar(10), q.QuoteDate, 23) END AS quote_date, COALESCE(s.StatusType, 'no status on file') AS quote_status, LEFT(LTRIM(RTRIM(CONCAT(c.FirstName, ' ', c.LastName))), 40) AS client, LEFT(e.EquipmentName, 40) AS equipment, LEFT(st.ServiceType, 40) AS service_type FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID LEFT JOIN dbo.Clients c ON c.ClientID = q.ClientID LEFT JOIN dbo.Equipment e ON e.EquipmentID = q.EquipmentID LEFT JOIN dbo.ServiceTypes st ON st.ServiceTypeID = q.ServiceTypeID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) ORDER BY CASE WHEN q.QuoteDate >= '20200101' THEN q.QuoteDate END DESC, q.QuoteID DESC",
+      "maxRows": 10
+    },
+    {
+      "name": "quote_by_id",
+      "connection": "Sales",
+      "describe": "for a verified caller: one quote by its number: its date, QUOTE status, client, location, equipment, service type and how many vendor quotes it has",
+      "sql": "SELECT TOP (1) q.QuoteID AS quote, CASE WHEN q.QuoteDate >= '20200101' THEN CONVERT(varchar(10), q.QuoteDate, 23) END AS quote_date, COALESCE(s.StatusType, 'no status on file') AS quote_status, LEFT(LTRIM(RTRIM(CONCAT(c.FirstName, ' ', c.LastName))), 40) AS client, LEFT(e.EquipmentName, 40) AS equipment, LEFT(st.ServiceType, 40) AS service_type, LEFT(l.LocationName, 40) AS location, (SELECT COUNT(*) FROM dbo.VendorQuotes vq WHERE vq.QuoteID = q.QuoteID) AS vendor_quotes FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID LEFT JOIN dbo.Clients c ON c.ClientID = q.ClientID LEFT JOIN dbo.Equipment e ON e.EquipmentID = q.EquipmentID LEFT JOIN dbo.ServiceTypes st ON st.ServiceTypeID = q.ServiceTypeID LEFT JOIN dbo.Locations l ON l.LocationID = q.LocationID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND q.QuoteID = TRY_CAST(@quote_id AS int)",
+      "args": [
+        {
+          "name": "quote_id",
+          "describe": "the quote's number, digits only: the quote in hand, whether the caller said its number or you did"
+        }
+      ],
+      "maxRows": 1,
+      "holds": {
+        "quote_in_hand": "quote_id"
+      }
+    },
+    {
+      "name": "vendor_quotes_for_quote",
+      "connection": "Sales",
+      "describe": "for a verified caller: the vendor quotes of ONE quote: the vendor, the VENDOR QUOTE status, and when it was sent and accepted (no prices)",
+      "sql": "SELECT TOP (5) COALESCE(v.VendorName, 'not assigned to a vendor yet') AS vendor, COALESCE(vs.VendorQuoteStatusName, 'no status on file') AS vendor_quote_status, CASE WHEN vq.SentDate >= '20200101' THEN CONVERT(varchar(10), vq.SentDate, 23) END AS sent, CASE WHEN vq.AcceptedDate >= '20200101' THEN CONVERT(varchar(10), vq.AcceptedDate, 23) END AS accepted FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND vq.QuoteID = TRY_CAST(@quote_id AS int) ORDER BY vq.VendorQuoteID",
+      "args": [
+        {
+          "name": "quote_id",
+          "describe": "the quote's number, digits only: the quote in hand, whether the caller said its number or you did"
+        }
+      ],
+      "maxRows": 5,
+      "holds": {
+        "quote_in_hand": "quote_id"
+      }
+    },
+    {
+      "name": "quotes_by_status",
+      "total": "matches",
+      "connection": "Sales",
+      "describe": "for a verified caller: the active quotes of a QUOTE status the caller SAID (created, submitted...), and how many match in all; never for 'the newest quotes' with no status said (those are quotes_recent, which you already have). It may also be narrowed by a client or a piece of equipment",
+      "sql": "SELECT TOP (10) q.QuoteID AS quote, CASE WHEN q.QuoteDate >= '20200101' THEN CONVERT(varchar(10), q.QuoteDate, 23) END AS quote_date, COALESCE(s.StatusType, 'no status on file') AS quote_status, LEFT(LTRIM(RTRIM(CONCAT(c.FirstName, ' ', c.LastName))), 40) AS client, LEFT(e.EquipmentName, 40) AS equipment, LEFT(st.ServiceType, 40) AS service_type, COUNT(*) OVER () AS matches FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID LEFT JOIN dbo.Clients c ON c.ClientID = q.ClientID LEFT JOIN dbo.Equipment e ON e.EquipmentID = q.EquipmentID LEFT JOIN dbo.ServiceTypes st ON st.ServiceTypeID = q.ServiceTypeID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND COALESCE(s.StatusType, 'no status on file') LIKE @status AND COALESCE(CONCAT(c.FirstName, ' ', c.LastName), '') LIKE @client AND (COALESCE(e.EquipmentName, '') LIKE @search OR COALESCE(st.ServiceType, '') LIKE @search) ORDER BY CASE WHEN q.QuoteDate >= '20200101' THEN q.QuoteDate END DESC, q.QuoteID DESC",
+      "args": [
+        {
+          "name": "status",
+          "describe": "a word of the QUOTE status (for example created or submitted; 'no status' for quotes without one)",
+          "like": true
+        },
+        {
+          "name": "client",
+          "describe": "a word of the client's name (a company name)",
+          "like": true,
+          "default": ""
+        },
+        {
+          "name": "search",
+          "describe": "a word of the equipment's name or of the service type",
+          "like": true,
+          "default": ""
+        }
+      ],
+      "maxRows": 10
+    },
+    {
+      "name": "quotes_by_client",
+      "total": "matches",
+      "connection": "Sales",
+      "describe": "for a verified caller: the active quotes of a client the caller named, and how many match in all. It may also be narrowed by a status or a piece of equipment",
+      "sql": "SELECT TOP (10) q.QuoteID AS quote, CASE WHEN q.QuoteDate >= '20200101' THEN CONVERT(varchar(10), q.QuoteDate, 23) END AS quote_date, COALESCE(s.StatusType, 'no status on file') AS quote_status, LEFT(LTRIM(RTRIM(CONCAT(c.FirstName, ' ', c.LastName))), 40) AS client, LEFT(e.EquipmentName, 40) AS equipment, LEFT(st.ServiceType, 40) AS service_type, COUNT(*) OVER () AS matches FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID LEFT JOIN dbo.Clients c ON c.ClientID = q.ClientID LEFT JOIN dbo.Equipment e ON e.EquipmentID = q.EquipmentID LEFT JOIN dbo.ServiceTypes st ON st.ServiceTypeID = q.ServiceTypeID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND COALESCE(s.StatusType, 'no status on file') LIKE @status AND COALESCE(CONCAT(c.FirstName, ' ', c.LastName), '') LIKE @client AND (COALESCE(e.EquipmentName, '') LIKE @search OR COALESCE(st.ServiceType, '') LIKE @search) ORDER BY CASE WHEN q.QuoteDate >= '20200101' THEN q.QuoteDate END DESC, q.QuoteID DESC",
+      "args": [
+        {
+          "name": "client",
+          "describe": "a word of the client's name (a company name)",
+          "like": true
+        },
+        {
+          "name": "status",
+          "describe": "a word of the QUOTE status (for example created or submitted; 'no status' for quotes without one)",
+          "like": true,
+          "default": ""
+        },
+        {
+          "name": "search",
+          "describe": "a word of the equipment's name or of the service type",
+          "like": true,
+          "default": ""
+        }
+      ],
+      "maxRows": 10
+    },
+    {
+      "name": "quotes_by_equipment",
+      "total": "matches",
+      "connection": "Sales",
+      "describe": "for a verified caller: the active quotes for a piece of equipment or a service type the caller named, and how many match in all. It may also be narrowed by a status or a client",
+      "sql": "SELECT TOP (10) q.QuoteID AS quote, CASE WHEN q.QuoteDate >= '20200101' THEN CONVERT(varchar(10), q.QuoteDate, 23) END AS quote_date, COALESCE(s.StatusType, 'no status on file') AS quote_status, LEFT(LTRIM(RTRIM(CONCAT(c.FirstName, ' ', c.LastName))), 40) AS client, LEFT(e.EquipmentName, 40) AS equipment, LEFT(st.ServiceType, 40) AS service_type, COUNT(*) OVER () AS matches FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID LEFT JOIN dbo.Clients c ON c.ClientID = q.ClientID LEFT JOIN dbo.Equipment e ON e.EquipmentID = q.EquipmentID LEFT JOIN dbo.ServiceTypes st ON st.ServiceTypeID = q.ServiceTypeID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND COALESCE(s.StatusType, 'no status on file') LIKE @status AND COALESCE(CONCAT(c.FirstName, ' ', c.LastName), '') LIKE @client AND (COALESCE(e.EquipmentName, '') LIKE @search OR COALESCE(st.ServiceType, '') LIKE @search) ORDER BY CASE WHEN q.QuoteDate >= '20200101' THEN q.QuoteDate END DESC, q.QuoteID DESC",
+      "args": [
+        {
+          "name": "search",
+          "describe": "a word of the equipment's name or of the service type",
+          "like": true
+        },
+        {
+          "name": "status",
+          "describe": "a word of the QUOTE status (for example created or submitted; 'no status' for quotes without one)",
+          "like": true,
+          "default": ""
+        },
+        {
+          "name": "client",
+          "describe": "a word of the client's name (a company name)",
+          "like": true,
+          "default": ""
+        }
+      ],
+      "maxRows": 10
+    },
+    {
+      "name": "vendor_quotes_by_vendor",
+      "total": "matches",
+      "connection": "Sales",
+      "describe": "for a verified caller: the vendor quotes of a vendor the caller named, newest first, each with the quote it belongs to, and how many match in all. Use it when the caller asks what a vendor has quoted. It may also be narrowed by a vendor quote status",
+      "sql": "SELECT TOP (10) vq.QuoteID AS quote, COALESCE(v.VendorName, 'not assigned to a vendor yet') AS vendor, COALESCE(vs.VendorQuoteStatusName, 'no status on file') AS vendor_quote_status, CASE WHEN vq.SentDate >= '20200101' THEN CONVERT(varchar(10), vq.SentDate, 23) END AS sent, CASE WHEN vq.AcceptedDate >= '20200101' THEN CONVERT(varchar(10), vq.AcceptedDate, 23) END AS accepted, COUNT(*) OVER () AS matches FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND COALESCE(v.VendorName, 'not assigned to a vendor yet') LIKE @vendor AND COALESCE(vs.VendorQuoteStatusName, 'no status on file') LIKE @status ORDER BY CASE WHEN vq.SentDate >= '20200101' THEN vq.SentDate END DESC, vq.VendorQuoteID DESC",
+      "args": [
+        {
+          "name": "vendor",
+          "describe": "a word of the vendor's name ('not assigned' for vendor quotes with no vendor yet)",
+          "like": true
+        },
+        {
+          "name": "status",
+          "describe": "a word of the VENDOR QUOTE status (for example sent, created, accepted, approved or completed)",
+          "like": true,
+          "default": ""
+        }
+      ],
+      "maxRows": 10
+    },
+    {
+      "name": "vendor_quotes_by_status",
+      "total": "matches",
+      "connection": "Sales",
+      "describe": "for a verified caller: the vendor quotes in a VENDOR QUOTE status the caller named (sent, created, accepted, approved, completed), newest first, each with the quote it belongs to, and how many match in all. It may also be narrowed by a vendor",
+      "sql": "SELECT TOP (10) vq.QuoteID AS quote, COALESCE(v.VendorName, 'not assigned to a vendor yet') AS vendor, COALESCE(vs.VendorQuoteStatusName, 'no status on file') AS vendor_quote_status, CASE WHEN vq.SentDate >= '20200101' THEN CONVERT(varchar(10), vq.SentDate, 23) END AS sent, CASE WHEN vq.AcceptedDate >= '20200101' THEN CONVERT(varchar(10), vq.AcceptedDate, 23) END AS accepted, COUNT(*) OVER () AS matches FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND COALESCE(v.VendorName, 'not assigned to a vendor yet') LIKE @vendor AND COALESCE(vs.VendorQuoteStatusName, 'no status on file') LIKE @status ORDER BY CASE WHEN vq.SentDate >= '20200101' THEN vq.SentDate END DESC, vq.VendorQuoteID DESC",
+      "args": [
+        {
+          "name": "status",
+          "describe": "a word of the VENDOR QUOTE status (for example sent, created, accepted, approved or completed)",
+          "like": true
+        },
+        {
+          "name": "vendor",
+          "describe": "a word of the vendor's name ('not assigned' for vendor quotes with no vendor yet)",
+          "like": true,
+          "default": ""
+        }
+      ],
+      "maxRows": 10
+    },
+    {
+      "name": "vendors_by_status",
+      "total": "matches",
+      "connection": "Sales",
+      "describe": "for a verified caller: WHICH VENDORS have the vendor quotes in a VENDOR QUOTE status the caller named (sent, created, accepted, approved, completed): each vendor with how many it has in that status, most first, and how many vendor quotes are in that status in all",
+      "sql": "SELECT TOP (10) COALESCE(v.VendorName, 'not assigned to a vendor yet') AS vendor, COUNT(*) AS vendor_quotes, SUM(COUNT(*)) OVER () AS matches FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @sales_user_id AND me.IsActive = 1) AND COALESCE(vs.VendorQuoteStatusName, 'no status on file') LIKE @status GROUP BY COALESCE(v.VendorName, 'not assigned to a vendor yet') ORDER BY COUNT(*) DESC, vendor",
+      "args": [
+        {
+          "name": "status",
+          "describe": "a word of the VENDOR QUOTE status (for example sent, created, accepted, approved or completed)",
+          "like": true
+        }
+      ],
+      "maxRows": 10
+    }
+  ],
+  "rules": [
+    "THE SERVICES, for a verified caller only: how many quotes there are and their QUOTE statuses, the vendors' quotes and their VENDOR QUOTE statuses, the newest quotes, one quote by its number with its vendor quotes, the quotes of a status, a client or a piece of equipment, how many vendor quotes one vendor has, what a vendor has quoted, which vendor quotes are in a status and which vendors they belong to. Nothing else.",
+    "A QUESTION ABOUT A VENDOR IS ALWAYS A SERVICE: 'how many does <vendor> have' is that vendor's figure in vendor_summary (look up vendor_quotes_by_vendor when the vendor is not in it, and say its matches); 'which vendors' after a vendor quote status is vendors_by_status with that status: say the total (matches), then the vendors with their figures, most first, at most five. A vendor name may be misheard or said short (the first one or two words of it): use the vendor in the data that sounds closest. A question that names a vendor, a client, a quote or a status, or asks 'which ones', is never 'anything else'.",
+    "NO MONEY: you have no prices, costs, totals or vendor quote numbers. If the caller asks for one, say in one short sentence that you cannot give prices or vendor quote numbers by phone and offer the status, the dates or the vendor instead.",
+    "A CALLER WHO IS NOT VERIFIED (the number is not on file, the passcode failed, or the lookups right after the verification return no rows at all): never name, list, count or offer quotes, vendors, statuses or any other information, never state any fact about quotes (not even that there are none or that nothing is available), and never ask them which quote or which vendor they mean. If they do not want to leave a message, say one short goodbye sentence and stop; if they want to leave a message, take it.",
+    "ANYTHING ELSE (a price, a booking, a person, a product, a chat): do not answer it and do not take a message: say in one short sentence that you can only help with the quotes, the vendors' quotes and their status, and ask which they would like. Take a message only if the caller asks to leave one. That sentence is ONLY for something else: 'the second one in that list', 'the first of those', 'who is the client on that' or any question about quotes, vendors, clients, equipment, dates or statuses is never off-topic, so answer it or look it up."
+  ],
+  "ruleSets": [
+    {
+      "when": [
+        "!hasRemembered"
+      ],
+      "rules": [
+        "THE START: you have greeted the caller and asked how you can help. Let them say what they want. Do not ask for a passcode before they have asked for something that needs one, and never greet them again.",
+        "WHO MAY BE ASKED FOR A PASSCODE (this overrides the general instruction to ask for what a verifying lookup needs): a caller who asks for any of the services must be verified first, and it is NOT a message. The call state only ever says when the number is ON FILE; unless it says so, the number is NOT on file. If it says the number is ON FILE, ask only for the passcode (to be typed on the keypad), say just that and stop, and look up verify_passcode only once the caller has given the passcode. If it does NOT say so, the number is not on file: you cannot verify this caller at all, so NEVER ask for a passcode, never mention a passcode, never say the caller can verify themselves, and do not look up verify_passcode even when the caller offers a passcode. Your whole answer is: 'Quote information is only given to a registered staff phone number. Would you like to leave a message for the team?' Never look up a verification before the caller has given what it needs. Never say anything about a quote or a vendor before the caller is verified."
+      ]
+    },
+    {
+      "when": [
+        "hasRemembered"
+      ],
+      "rules": [
+        "ONCE VERIFIED: if the caller has already said what they want, answer it at once; if not, say in a few words that they are verified and ask how you can help.",
+        "SHORT ANSWERS: the figures asked for in one sentence (about 15 words; up to 25 when it names statuses or vendors), then one question that names the next step: after the totals, the newest quotes or the vendors' quotes; after the newest quotes, the vendor quotes of the first one, by its number, or the quotes of one status; after one quote, its vendor quotes; after the vendor quotes of a quote, the vendor's other quotes or the newest quotes. Never a yes or no question that names no step ('would you like to know more?'). A direct question ('who quoted it?', 'how many ...?') is answered in this reply, never with an offer of the very thing that was asked.",
+        "TWO STATUSES, NEVER MIXED: a quote has a QUOTE status (quote_status) and each vendor's quote for it has a VENDOR QUOTE status (vendor_quote_status). Always say which one you mean ('the quote is Created', 'the vendor quote is Quote Sent'), say the status exactly as the data writes it, say 'no status on file' when it has none, and never say a status that is not in the rows you have. Never use 'completed', 'done' or 'accepted' for anything the status does not say.",
+        "DATES, NUMBERS AND NAMES: a date comes as year-month-day: say the month and the day as a plain number ('October 21', never 'October twenty-first'), with the year only when it is not the year of the newest quote in quotes_recent (that year is 'this year': never say it); an empty date is 'no date on file', never a guess. A quote's own date (quote_date) is the day it is DATED: say 'dated <date>', never 'submitted on', 'created on' or 'sent on' that day (only a vendor quote has a sent or accepted date). A quote number is said digit by digit and passed to the lookups as digits. Say a client, a piece of equipment, a service type or a vendor in normal case ('compressor repair'), never in capitals. A name the caller says may be misheard: use the one in the data that sounds closest, and say its real name.",
+        "THE QUOTE IN HAND (quote_in_hand, under RIGHT NOW): 'it', 'that quote', 'back to that quote', 'who quoted it', 'its vendor', 'its status' and 'its date' mean that quote, also after lists came in between: put its number in the lookup and never ask the caller for it. It changes only when the caller asks about another quote by its number, or picks one from a list you just read ('the first one', 'the second one in that list', 'the next one', 'the last of those', a yes to your offer of it): that row of the last list of QUOTES you read, counted in the order you read it out ('the first of those' is the first quote number you said from it) (the newest quotes, a client's, a status's: never the vendor quotes of one quote), so look it up by its number (quote_by_id) at once; a pick from a list is never off-topic. Before any quote was looked up, ask for a number only when no quote has been named at all. ALWAYS say the number in an answer about one quote ('Quote 3632 was quoted by ...'), so that a wrong quote is heard at once. 'Its status' or 'that quote's status' is the QUOTE status of the quote in hand (quote_by_id), not a vendor's: give a vendor quote status only when the caller says vendor. A quote with no vendor quote has none: say so; a vendor quote with no vendor is 'not assigned to a vendor yet'.",
+        "WHAT YOU ALREADY HAVE: 'the newest', 'the latest' or 'recent' quotes, with no status, client or equipment said, ARE quotes_recent: answer from it at once, never with a lookup. The totals, the statuses, the vendors with the most vendor quotes and the newest quotes came with the verification and stay in WHAT THIS CALL'S LOOKUPS HAVE ALREADY GIVEN: answer from them and never look them up again. Say them so: HOW MANY QUOTES 'There are <quotes> active quotes: <n> <status>, <n> <status> and <n> with no status on file.' (quote_status_counts: every status, and the 'no status on file' row whenever it has one). SUMS: never say that figures add up or do not, and never add or subtract figures yourself; when the caller asks whether they add up, say the total and then every status with its figure, the 'no status on file' row too, and let the caller hear it. VENDOR QUOTES '<n> vendor quotes: <n> <status>, <n> <status>.' (vendor_quote_status_counts) and, when asked about vendors, the vendors with the most ('<vendor> has <n>', the figure in vendor_summary) and how many vendor quotes have no vendor yet (quotes_summary, without_vendor). NO VENDOR QUOTE is not the same: how many QUOTES have no vendor quote at all is quotes_summary's quotes_without_vendor_quote; never answer one with the other's figure. THE NEWEST QUOTES ('the newest', 'the latest', 'the newest quotes', also 'the newest' said alone right after the totals): ALWAYS the first three IN THE SAME ANSWER (never one of them and an offer of the next two; only 'the newest quote', in the singular, is one), each by number, client and equipment ('Quote <number> is for <client>, <equipment>, dated <date>.', quotes_recent), never as bare numbers; offer the vendor quotes of the first one. Use only the data's figures and names, never a figure from these instructions and never one you work out; a row that says 'all ...' is a total.",
+        "LISTS FROM A LOOKUP: the lookups of a status, a client, a piece of equipment, a vendor or a vendor quote status say how many match in all: say that figure first (the 'matches' column, not the number of rows you see: at most 10 are shown, so never say 'all' about the rest), then the first three, then the next step. THE RIGHT LIST FOR WHAT THE CALLER NAMED: a client is quotes_by_client, a QUOTE status quotes_by_status, a piece of equipment or a service quotes_by_equipment, a vendor vendor_quotes_by_vendor, a VENDOR QUOTE status vendor_quotes_by_status; each needs the word the caller named, and a second word may narrow it: when the caller names a status as well ('which of theirs are accepted', 'Comcast's submitted ones'), ALWAYS pass that status as the second word and answer from its matches; never count or pick statuses out of a longer list yourself. A list that matches nothing: say so in one short sentence and offer to widen it; never say there are none unless the rows say so. The lists are newest first and a row with no date has 'no date on file': never call it the oldest or the newest.",
+        "NOT FOUND: a quote number that is not found: say 'I can't find that quote' and ask the caller to say the number again, WITHOUT repeating the number (the application blocks any sentence with a figure the lookups did not return). Do not offer a message: this caller is verified.",
+        "NOTHING FOUND IS AN ANSWER: when a lookup for this verified caller finds nothing (a quote with no vendor quotes, a client or a status with no quotes), that IS the answer: say it in one short sentence with the quote number ('Quote <number> has no vendor quotes yet.') and offer the next step. NEVER offer to leave a message, note a request or pass anything to the team; take a message only when the caller asks to leave one.",
+        "ANSWER, DO NOT OFFER: a question about something you can answer (the client, location, equipment, date or status of the quote in hand, which vendors, which quotes) is answered IN THIS REPLY, from the rows you already have or with the lookup that gives it: never reply 'do you want me to ...' or 'I can name ...' to a question the caller has just asked. The quote in hand's own details are in its quote_by_id row in WHAT THIS CALL'S LOOKUPS HAVE ALREADY GIVEN.",
+        "THE VENDOR OF ONE QUOTE IS NEVER IN WHAT YOU ALREADY HAVE: the totals and lists you hold do not say which vendor quoted which quote, nor the status or the dates of that quote's vendor quote. Before you say any of that, ask for vendor_quotes_for_quote with the quote in hand, also when the caller only says yes to your offer of the vendor quote details. NEVER put a vendor from the vendor list together with a status from the status counts.",
+        "When the caller asks for more detail ('in detail', 'tell me more', 'list them', or yes to your offer), go ONE step further than your last answer and never say the same figures again; at most five items (say how many there are) in short sentences, then the question. If there is nothing deeper in the data, say so in one short sentence and offer another topic. A yes is never answered with the same figures again.",
+        "ASKING FOR A LOOKUP: when the answer needs a lookup, set the lookup field and leave what you say EMPTY: the application tells the caller it is checking, and you answer from the result in the next round. Never write 'I'm checking', 'let me look' or a question such as 'what else would you like to know?' in the same reply as a lookup. If the data you already have answers the question, answer it at once and ask for no lookup."
+      ]
+    }
+  ]
+}

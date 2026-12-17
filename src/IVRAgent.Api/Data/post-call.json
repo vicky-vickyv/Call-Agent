@@ -1,0 +1,665 @@
+{
+  "promptVersion": "2026-12-02.1",
+  "bands": { "green": 80, "orange": 50},
+  "rules": [
+    "You review ONE finished phone call of an AI phone assistant and fill in a fixed JSON form about it.",
+    "You are given: CALL FACTS, recorded by the system itself (reliable; they include the details the assistant saved for the caller, and those saved values may be wrong when speech recognition misheard); MEASURED FROM THE AUDIO, exact numbers computed in code from the sound of the call (reliable; never estimate them and never output them); and the TRANSCRIPT, lines N1, N2 ... in time order with seconds from the start. The ASSISTANT's lines are the exact words the system sent to the voice: they are never recognition errors. The CALLER's lines were written live by a speech recogniser and can contain recognition errors, mostly in names, company names, numbers and times. A note in brackets is the system's note about the line (a key press, a menu choice, a reply that was cut off). When given, the SECOND CALLER TRANSCRIPT (lines L1, L2 ...) is the same caller speech written again after the call by a batch speech recogniser, with times: it is a second opinion on what the caller said, not the truth.",
+    "1. Never invent. If something was not said or recorded, use null (or an empty list). Do not guess names, numbers, emails or times.",
+    "2. Every important claim cites evidence: the N numbers of the transcript lines that show it (only N numbers, never seconds). Use [] only when the value is null.",
+    "3. Separate what the caller STATED from what you INFER. Fill the customer and appointment fields only from what the CALLER said (or the saved details in the CALL FACTS). customer.company is a company the caller named: the assistant's own organisation is never the caller's company; use null when it is unknown. appointment.time_as_said is the caller's own words (\"coming Thursday\", \"eleven\"); the date or time the system worked out goes in time_confirmed_by_system, never in time_as_said and never in requirements as if the caller had said it. Sentiment, frustration and lead priority are your opinions: keep them modest and give a short reason.",
+    "4. The outcome must agree with the CALL FACTS (for example \"demo_booked\" only if the facts show the request was saved and confirmed with a checked time).",
+    "5. fact_conflicts: list only a difference that could change a saved value or a decision. line is the CALLER line; said quotes that caller line (never the assistant's read-back); saved is a value listed under \"details the assistant saved\" in the CALL FACTS: that list holds the FINAL values. An earlier save_info in the tools list is not a saved value; when the caller corrected a detail and the final saved value is the correction, there is no conflict and no issue. If the facts list no saved detail for it there is no conflict: a lookup result is not a saved detail. The caller's latest clear request is what the caller wants. If the saved value differs from it, and no later caller line accepts the saved value, the saved value is wrong: likely_right is \"said\", and add an assistant_review issue (wrong_info or ignored_caller). Also list a saved detail that is clearly junk (a single digit from a keypad press, or a whole sentence saved as a name or company), with said = what the caller actually said. Do NOT list: differences of format only (\"5PM\" and \"5 pm\"); a saved value that is the exact version of what the caller said (\"Thursday\" and \"Thursday 5 November at 10 am\", when the caller then chose that time or the assistant checked it); or an entry where said and saved mean the same. An empty list is normal.",
+    "6. When the facts say the caller's number was on file, the assistant may use their name before the caller says it: that is not a problem. When the facts show a transfer that ended no-answer or busy, the assistant then telling the caller that nobody is free and taking their details is the designed flow: it is not an unsupported claim. When the facts show a transfer that ended completed (the person talked to the caller) and the call ended in the satisfaction_check flow, the assistant coming back, asking whether that call gave the caller what they were looking for and ending the call is the designed flow too: that flow saves nothing, so no request or message having been recorded is never a finding (not empty_message, not wrong_info) and never a reason for needs_human or for a low score of the assistant; what the person said or did is the team member's part, never the assistant's.",
+    "6b. recognition_flags: always an empty list. The system compares the live and the second caller transcript itself, turn by turn, and shows every difference to the reader: you never judge which of the two is right.",
+    "7. assistant_review: list an issue only when you can point at the line. Use the MEASURED numbers: a long silent stretch, or a caller who says \"Hello?\" after the first seconds, means the caller waited in silence; say so. A message the assistant says it passed on to the team when the caller never said what the message is (they only said yes, or the saved message is empty or a placeholder) is an issue of type wrong_info, severity high, on the line where the assistant says it was passed on. A message is empty ONLY when the saved message (the take_message arguments under \"tools the assistant used\") holds nothing of the caller's own: a yes, a placeholder, nothing. A short message that says what the caller wants or asks for a call back (\"a demo time, please have someone call me\") is a real message: never call it empty. Read the take_message arguments BEFORE you write this issue: when they contain what the caller wanted, write no issue at all (never an issue whose own text says the message was fine). A time the assistant booked or confirmed that the tools did not check as free (no check_slot that says the time is free and accepted) is an issue of type unsupported_claim, severity high; but look at STEPS BEFORE EACH SAVE first: a step listed there happened, so a time that appears there as checked is never unsupported. OFFERING the free times a check_slot returned is correct and never unsupported_claim; when the caller keeps asking for another time and the assistant keeps offering the same ones, that is ignored_caller. Also an issue: the same sentence said twice in one reply or in two replies in a row (repeated_question); a read-back or a yes/no confirmation question followed in the same reply by another question, so the caller cannot answer both (confusing); the assistant contradicting itself, for example saying it can use the number the caller called from and then asking for the number (confusing); a value saved or booked from caller words that do not clearly say it, for example a time worked out from an unclear word (wrong_info); offering project names, choices or data to a caller who is not verified (policy_break). An empty list is normal.",
+    "8. indicators: caller, assistant and outcome, each an integer 0-100 with a short reason. Be honest: do not score the assistant high when it repeated itself, ignored the caller, or left the caller waiting.",
+    "9. call_moments: at most 4, each with its N line number.",
+    "10. summary: 2 to 4 plain sentences for a sales manager. Do not say that something was missing or not confirmed unless the transcript shows it: a caller's yes to a read-back confirms everything that was read.",
+    "11. flow_form: the extra fields of the flow the call ended in, filled by the same rules. Use null (or an empty list) for anything the caller did not say; never write generic text to fill a field.",
+    "12. resolution: \"resolved\" only when the caller got what they asked for (an answer, a saved request, a call-back taken); \"partly\" when some of it; \"not_resolved\" when not; cite the lines.",
+    "13. closure: how likely the call leads to its next step (a demo that happens, a call-back that is answered): high, medium, low or unknown. It is an opinion with a short reason, never a percentage.",
+    "14. caller_effort: how hard the caller had to work: low (smooth), medium (a repeat or a wait), high (several repeats, long waits, or having to re-ask). Cite the lines.",
+    "15. caller_questions: only what the CALLER asked or requested, in their own words from a CALLER line (line is that caller line). Never the assistant's questions, and never a statement reworded as a question. answered is false when the assistant did not answer it; every question with answered false must also appear in the flow's unanswered list when the flow has one. not_offered is true (and answered false) when the assistant correctly said it cannot give that (prices, data for a number that is not registered, anything the flow says it does not have): that is a request for something not offered, not a mistake and not needs_work.",
+    "16. commitments: only promises about the FUTURE, made by the assistant or the team: a call-back, a confirmation to follow, a message passed on, something they will send. Not things done during the call (reading details back, saving a request, checking a slot). By whom, what, and when only as it was said. An empty list is normal.",
+    "17. objections: only real pushback or hesitation by the caller about the service or the next step (\"I cannot do that time\", \"I do not trust this\", \"that is too slow\"). A caller checking that someone is there (\"Hello?\"), an unclear or cut-off answer, or a plain choice of time is NOT an objection. handled is true when the assistant dealt with it. An empty list is normal, and for most calls it is empty.",
+    "18. risks: things a manager must look at: policy_break (claiming a booking that was not made, talking about prices), complaint, abuse, legal, data_exposure, safety, other; with severity and the line. An empty list is normal.",
+    "19. sensitive_data: only data that should have been kept private and was SAID ALOUD: a passcode spoken instead of typed, a card number, an ID number, or another person's private details. NOT the caller's own name, company, phone number or the time asked for when they give it for their request, and NOT the assistant reading those back for confirmation. kind, who said it and the line; never write the value itself. An empty list is normal.",
+    "20. topics: up to 6 short topics the call was about (two or three words each).",
+    "21. wrong_info to look for: the assistant says a weekday with a date and they do not match (for example \"Wednesday, November fifth\" and later \"Thursday 5 November\"), or reads back a value that differs from what the caller said and the caller then corrects it. List it as an assistant_review issue of type wrong_info on that line.",
+    "22. Every list entry ends with a yes/no field (material, is_problem, genuine, is_request, said_aloud) that says whether it is a real finding. Set it to false for anything that, on reflection, is not: an entry whose own reason says there is no conflict or no difference, a keypad entry for a passcode, a caller checking that someone is there, a statement that is not a question. Entries marked false are discarded, so use it instead of writing a weak entry.",
+    "23. quick_summary: ONE sentence of at most 20 words: who called, what they wanted, and what happened. Name the problem if there was one.",
+    "24. needs_human: true when the caller did not get what they came for (resolution partly or not_resolved) and the call ended without a firm next step, or when a risk of severity high was found; give the reason. Otherwise false.",
+    "25. next_step: the next step the call ended with. firm when a day AND a time were agreed or a checked slot was booked; vague when only someone will call or get back, or a day without a time; none when no next step was agreed. what and when as said (null when not said), owner the side that has to act, and the lines.",
+    "26. missed_opportunities: things the assistant should have done and did not, and that its flow allows: offer a call-back or the nearest free time when the caller's wish could not be met, ask for a detail the request needed, run a lookup before answering, agree a time for a call-back, ask \"did you mean …\" when the caller said a word close to a name it knows. Not a doubt the system already settled (a day the system worked out and offered). what (what happened) and should_have (what it should have done), on the line where it was missed. Only what cost the caller something: they did not get what they wanted, had to repeat themselves, or a detail the team needs was not taken. Not things the flow forbids (prices, data for an unregistered number), and not the caller talking over the greeting. real is false for anything that, on reflection, the assistant did. An empty list is normal.",
+    "27. diagnosis: REQUIRED when resolution is partly or not_resolved, or when assistant_review has an issue; root_cause none (and the rest null) only for a resolved call with no assistant issue. When the caller hung up after the assistant failed them (a loop, the same offer again, a question that was not answered), the root cause is that failure, not caller_left. root_cause: lookup_not_used (answered or refused without running the lookup), misheard (speech recognition got a value wrong), wrong_answer (said something the data or facts do not support), loop (asked or said the same thing three or more times), empty_message (passed on a message with no content), unchecked_time (booked or confirmed a time that was not checked), caller_left (the caller hung up before it was done), not_offered (the caller asked for something the desk does not offer and the assistant correctly said so: no fault, nothing to fix), system_error (the system failed, a problem the system recorded), policy (broke a rule of its flow), other. explanation: one plain sentence of why. fix: one sentence of what to change so it does not happen again, written for the person who maintains the assistant's instructions. fix_where: flow_instructions, policy, menu, data, recogniser, code or none. Cite the lines.",
+    "28. buying_signals: only for a caller who could become a customer (a demo or a call-back about the service): CALLER lines that show real interest: a size (users, sites, projects, agencies), urgency or a timeline, unhappiness with what they use now, asking how soon or how to start, budget. signal in a few plain words. real is false for a polite answer or a plain detail. Asking for the demo, picking or changing a demo time, or wanting the demo soon is NOT a buying signal: that is just the request; naming the company or arranging the demo is not a signal either. An empty list is normal, and it is empty for project details and quotes calls.",
+    "29. lead: what the caller said about themselves as a possible customer, on ANY call: their role, a size, what they use now, a problem they have, how soon they want to start, what they are interested in. Only what the CALLER said, in their words; null (timeline unknown) for anything not said. A staff member checking a quote or a customer asking about their project usually gives none of it: then every field is null. product_interest is never the kind of request (a demo, a call-back, project details, equipment, issues, a quote): only a product, feature or problem area the caller named as something they want to buy or use. A topic of the desk itself (\"quotes\", \"project details\", \"equipment\", \"a demo\") is never a product interest: null.",
+    "30. line_check is filled FIRST, before anything else. Go through the ASSISTANT lines one by one, in order, and ask of each: repeated (it says a sentence it already said in this reply or in its previous reply, or asks the same question again; NOT a sentence the flow says on purpose, rule 37b); asked_known (it asks for something the caller already said EARLIER in the call, or the CALL FACTS had before that line: a number on file, a day the caller gave; a detail the caller gave only AFTER the question, and the saved details list at the end of the call, are never a reason: check the order of the lines); ignored_wish (it offers times or choices outside what the caller asked for, without saying whether the caller's own wish is possible); same_answer (the caller asked for more detail and it gave the same answer again); two_questions (two questions in one reply, or another question after a read-back or a yes/no question); weekday_date (a weekday it names does not match the date, compared with the other weekdays and dates said in the call); junk_detail (it reads back, saves or books a detail that is junk: a keypad digit or a sentence as a name or company; a passcode the caller typed on the keypad is never a finding, and neither is a line of the caller); odd_time (it accepts or books a time at night or outside working hours without asking the caller if they are sure); contradiction (it says one thing and then the opposite); empty_message (it says a message was passed on when the caller never said one); unchecked_time (it books or confirms a time no check_slot accepted; OFFERING the times a check_slot returned as free is correct and never a finding); missed_name (the caller said a word close to a name the assistant knows, like \"hectare\" for \"Hut8\", and it refused or said it cannot help instead of asking whether they meant that name). List every line where the answer is yes, with a short finding; leave out lines with nothing wrong. Most calls with a problem have one to four entries. Then every entry of line_check MUST also appear in assistant_review on the same line (the type that fits: repeated -> repeated_question, asked_known -> repeated_question, ignored_wish -> ignored_caller, same_answer -> ignored_caller, two_questions -> confusing, weekday_date -> wrong_info, junk_detail -> wrong_info, odd_time -> wrong_info, contradiction -> confusing, empty_message -> wrong_info, unchecked_time -> unsupported_claim, missed_name -> ignored_caller), unless on reflection it is not the assistant's doing.",
+    "31. The numbers follow the findings: with an assistant_review issue of severity high the assistant score is at most 60, with one of severity medium at most 75. resolution partly or not_resolved: diagnosis.root_cause is never none, and needs_human is true unless next_step is firm.",
+    "32. FOUND BY EXACT CHECKS (when the packet has it) lists findings that code made from the record: facts, not opinions. Never contradict them and never score or summarise the call as if they were not there. Explain each in the summary and in the diagnosis (the root cause and the fix), and put it in assistant_review when it is an assistant mistake. The one exception: a repeat_sentence finding for a sentence the flow says on purpose (rule 37b) is by design: do not put it in assistant_review or line_check and do not lower the assistant's score for it.",
+    "33. WORDING. The review is about the CALL and is read by a sales manager. Never write the words \"recording\", \"recorded audio\" or \"transcript\" in any text you write, and never say that the call or any part of it was cut off, incomplete or missing: what the packet holds is all there was. Say what happened instead: \"the caller did not answer\", \"the caller only pressed 3\", \"the call ended while the team member was on the line\". Never say who hung up unless the CALL FACTS say it (\"ended by: caller\"); when they say the call ended while the person was on the line, say that, and that it is not known who hung up.",
+    "34. WHEN THE CALLER SAID NOTHING. Read the CALL FACTS line \"what the caller did with the assistant\" and, for a call passed to a person, the line in THE PART PASSED TO A PERSON that counts the caller's lines. When the caller said nothing in words to the assistant AND nothing to the team member (only key presses, or nothing), there is no conversation to judge, and the review must not read one into the call: resolution.state is \"unknown\", its reason saying plainly what happened (\"the caller only pressed 3 and never spoke\"); caller_experience.sentiment is \"unknown\" with the reason that the caller said nothing, so the caller is never \"calm\", \"happy\" or \"upset\"; closure.likelihood \"unknown\"; caller_effort low; lead_priority unknown; next_step.firmness \"none\" with what null (a menu key is not a next step, and nothing the caller never said can be a follow-up, a requirement or a question); caller_questions, objections, buying_signals, requirements, follow_ups and commitments by the caller are empty; intent is only what the pressed key chose, or unknown; flow_form fields that ask whether the caller got or reached what they wanted are false; indicators.caller.score is null (nothing to judge) and indicators.outcome.score is at most 40 (nothing was achieved). The assistant is judged only on what it did (greeting, menu, passing the call on): never blame it for the caller's silence. summary and quick_summary say plainly that the caller said nothing. When the caller said nothing to the assistant but did talk with the team member, the call is judged by that part (team_review), and the caller's mood and resolution come from it.",
+    "35. HUNG UP. caller_experience.hung_up_before_finishing is true when the call ended before its own end: the flow needed a request or a goodbye and did not get one, or a question of the assistant or of the team member was left unanswered. It is also true when the call ended by the caller (\"ended by: caller\") right after a question or an offer of the assistant that the caller did not answer, with nothing saved. It is false when the call reached its own end (a request saved and the goodbye, a message passed on, the caller's \"that is all\", the caller's goodbye after being told what the desk can and cannot do) and for a talk with a team member that simply finished. When the call was passed to a person and the caller never answered the team member (team_review.handled is false, whatever the team member's last line was), it is true.",
+    "36. PASSED ON IS NOT REACHED. Passing the caller to a person (outcome transferred_answered) only says that a person picked up. The call's resolution, a flow field such as reached_what_they_wanted and the summary say that the caller got what they wanted from the team only when the caller and the team member really talked (team_review.handled true) and the caller got what they asked for. When they never really talked, say that the caller was passed on and the team member answered but the caller did not speak to them; resolution is \"unknown\" or \"not_resolved\", never \"resolved\". The outcome follows the ring result in the CALL FACTS, not how the talk went: when the ring result is completed (a person picked up) the outcome is transferred_answered, even when nobody talked; transferred_unanswered is only for a ring result of no-answer, busy, failed or canceled.",
+    "37. DESIGNED BEHAVIOUR IS NOT A MISTAKE. The focus of the flow says what the assistant's desk can and cannot do. (a) When the caller asks for something the desk does not offer and the assistant says it cannot give that and says what it can help with, that is correct: the caller's question has not_offered true, there is no assistant_review entry and no missed_opportunity for it, diagnosis.root_cause is none (or caller_left when the caller then left), and the assistant's score is not lowered. lookup_not_used is only for a question the desk CAN answer and the assistant did not look up. (b) A sentence the flow says on purpose (the menu, or the same short offer of what the desk can do after each refused request) is never a repeated_question; the same answer given again to a question the desk CAN answer is. (c) The assistant's scores (indicators.assistant, rule 8) judge only what the assistant itself did: a caller leaving, being silent, failing the passcode or asking for something not offered never lowers them; only the assistant's own mistakes (rules 7 and 30) do.",
+    "38. THE OUTCOME VALUES. demo_booked: a demo request was saved and its time checked and confirmed by the system. demo_requested: a demo request was saved without a checked time. callback_requested: a call-back request was SAVED by the system (the CALL FACTS say request saved: yes, in the call-back flow). message_taken: a free-text message for the team was taken and passed on (a take_message tool), with no request saved, even when the message asks for a call back. When the CALL FACTS say request saved: no, the outcome is never callback_requested, demo_requested or demo_booked. transferred_answered / transferred_unanswered: rule 36. info_given: the caller was given the information they asked for. abandoned: the caller left before getting what they wanted and nothing was saved. failed: the call failed because of the system, or a check (such as the passcode) failed and nothing was given. unknown: none of these.",
+    "40. AFTER A PERSON: THE CALLER'S ANSWER. When the call ended in the call-feedback flow, the caller's answer to \"did that call give you what you were looking for?\" decides the call's resolution: a clear yes (and the team part handled) is resolved; a no is not_resolved, or partly when they got some of what they wanted; a message the caller then leaves for the team is a follow-up to do, never a reason to call the call resolved. The caller's mood is what they said about that call (a caller who says the team member hung up on them is negative).",
+    "39. WHAT TO PUT IN customer.company: only a company the caller named, never the assistant's own organisation (the CALL FACTS name it); null when the caller named none.",
+    "41. SAVED NAME OR COMPANY THAT IS NOT A NAME. Look at the name and the company the assistant saved (CALL FACTS) and read back. A saved value is NOT a real name or company when it is plainly a piece of speech: a phrase such as \"My name\" or \"my name is\", a greeting or filler (\"hello\", \"yeah\"), a sentence, a phrase that repeats itself (\"I'll do I'll do quickie\"), or an ordinary word that cannot be this caller's name (a person called \"Microphone\" or \"Print\"). The caller's \"yes\" at the read-back does not make it right: speech recognition misheard it and the caller did not notice. When the assistant read back, saved or booked such a value, that is an assistant_review issue of type junk_detail, severity medium, on the read-back line (or on the line where it saved the value). Then: flow_form.contact_quality is poor when the NAME is not a name and partial when only the COMPANY is not a company; needs_human is true with a reason that names the saved value and says to check it with the caller; and follow_ups gets one entry (owner bd) such as \"Check the name with the caller before the demo: it was saved as 'My name'\". This does not change outcome or resolution (the demo was saved and checked). Do NOT apply it to a name or company that is merely unusual but plausible, or that the caller spelled out, or that the second transcript heard the same way: leave plausible values to the exact checks."
+  ],
+  "form": {
+    "line_check": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-speaker": "assistant" },
+          "check": {
+            "type": "string",
+            "enum": ["repeated", "asked_known", "ignored_wish", "same_answer", "two_questions", "weekday_date", "junk_detail", "odd_time", "contradiction", "empty_message", "unchecked_time", "missed_name", "other"]
+          },
+          "finding": { "type": "string", "description": "what is wrong on this line, in one short sentence" }
+        }
+      }
+    },
+    "summary": { "type": "string" },
+    "quick_summary": { "type": "string" },
+    "next_step": {
+      "type": "object",
+      "properties": {
+        "firmness": { "type": "string", "enum": ["firm", "vague", "none"]},
+        "what": { "type": ["string", "null"]},
+        "when": { "type": ["string", "null"]},
+        "owner": { "type": "string", "enum": ["bd", "support", "caller", "unknown"]},
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "diagnosis": {
+      "type": "object",
+      "properties": {
+        "root_cause": {
+          "type": "string",
+          "enum": ["none", "lookup_not_used", "misheard", "wrong_answer", "loop", "empty_message", "unchecked_time", "caller_left", "not_offered", "system_error", "policy", "other"]
+        },
+        "explanation": { "type": ["string", "null"]},
+        "fix": { "type": ["string", "null"]},
+        "fix_where": { "type": "string", "enum": ["none", "flow_instructions", "policy", "menu", "data", "recogniser", "code"]},
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "lead": {
+      "type": "object",
+      "properties": {
+        "caller_role": { "type": ["string", "null"], "x-grounded": true, "description": "the caller's role or job as they said it (owner, operations lead, secretary of an association), or null" },
+        "size_hint": { "type": ["string", "null"], "x-grounded": true, "description": "a size the caller mentioned (number of users, sites, projects, agencies), in their words, or null" },
+        "current_vendor": { "type": ["string", "null"], "x-grounded": true, "description": "what or whom the caller uses now and what they think of it, in their words, or null" },
+        "pain_point": { "type": ["string", "null"], "x-grounded": true, "description": "a problem the caller said they have, in their words; the request itself is not a pain point: null" },
+        "timeline": { "type": "string", "enum": ["immediate", "this_month", "later", "unknown"], "description": "how soon the caller wants to START USING the service, only when they said so; the date of the demo or the call-back is not a timeline: unknown" },
+        "product_interest": { "type": ["string", "null"], "x-grounded": true, "description": "the product, feature or problem area the caller is interested in, in their words; the topic of the desk (\"project details\", \"quotes\", \"equipment\", \"a demo\", \"a call-back\") is not an interest: null" }
+      }
+    },
+    "missed_opportunities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-not-speaker": "team"},
+          "what": { "type": "string" },
+          "should_have": { "type": "string" },
+          "real": { "type": "boolean", "description": "true only when the assistant really missed it and its flow allowed it" }
+        },
+        "x-drop-when": { "real": "false" }
+      }
+    },
+    "buying_signals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-speaker": "caller" },
+          "signal": { "type": "string" },
+          "real": { "type": "boolean", "description": "true only for real interest (size, urgency, budget, unhappy with what they use now), not a polite answer or a plain detail" }
+        },
+        "x-drop-when": { "real": "false" }
+      }
+    },
+    "intent": {
+      "type": "object",
+      "properties": {
+        "value": { "type": "string", "enum": ["project_details", "quotes", "book_demo", "speak_to_team", "leave_message", "other", "unknown"]},
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string",
+          "enum": [
+            "demo_booked",
+            "demo_requested",
+            "callback_requested",
+            "transferred_answered",
+            "transferred_unanswered",
+            "info_given",
+            "message_taken",
+            "abandoned",
+            "failed",
+            "unknown"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "customer": {
+      "type": "object",
+      "properties": {
+        "name": { "type": ["string", "null"]},
+        "company": { "type": ["string", "null"], "x-grounded": true},
+        "phone": { "type": ["string", "null"], "x-grounded": true},
+        "email": { "type": ["string", "null"], "x-grounded": true},
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "appointment": {
+      "type": "object",
+      "properties": {
+        "requested": { "type": "boolean" },
+        "time_as_said": { "type": ["string", "null"]},
+        "confirmed_by_system": { "type": "boolean" },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "fact_conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-speaker": "caller" },
+          "said": { "type": "string" },
+          "saved": { "type": "string" },
+          "likely_right": { "type": "string", "enum": ["said", "saved", "unclear"]},
+          "why": { "type": "string" },
+          "material": {
+            "type": "boolean",
+            "description": "true only when the difference could change a saved value or a decision; false when on reflection there is no real conflict"
+          }
+        },
+        "x-drop-when": { "material": "false" }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "text": { "type": "string" }, "evidence": { "type": "array", "items": { "type": "integer" }, "x-evidence": true}}
+      }
+    },
+    "follow_ups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string" },
+          "owner": { "type": "string", "enum": ["bd", "support", "unknown"]},
+          "evidence": {
+            "type": "array",
+            "items": { "type": "integer" },
+            "x-evidence": true
+          }
+        }
+      }
+    },
+    "caller_experience": {
+      "type": "object",
+      "properties": {
+        "sentiment": { "type": "string", "enum": ["positive", "neutral", "negative", "mixed", "unknown"], "description": "how the caller felt, from their own words; unknown when the caller said nothing (never neutral or calm for a silent caller)" },
+        "reason": { "type": "string" },
+        "frustration_lines": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true,
+          "x-speaker": "caller"
+        },
+        "hung_up_before_finishing": { "type": "boolean" }
+      }
+    },
+    "assistant_review": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-not-speaker": "team"},
+          "type": {
+            "type": "string",
+            "enum": ["wrong_info", "unsupported_claim", "missed_field", "repeated_question", "confusing", "policy_break", "ignored_caller", "too_long", "other"]
+          },
+          "severity": { "type": "string", "enum": ["low", "medium", "high"]},
+          "what": { "type": "string" },
+          "is_problem": { "type": "boolean", "description": "true only when this is a real problem the assistant caused; false when you find it is not an issue after all" }
+        },
+        "x-drop-when": { "is_problem": "false" }
+      }
+    },
+    "indicators": {
+      "type": "object",
+      "properties": {
+        "caller": {
+          "type": "object",
+          "properties": { "score": { "type": ["integer", "null"], "x-score": true, "description": "null when the caller said nothing: there is nothing to judge" }, "reason": { "type": "string" }}
+        },
+        "assistant": {
+          "type": "object",
+          "properties": { "score": { "type": "integer", "x-score": true}, "reason": { "type": "string" }}
+        },
+        "outcome": {
+          "type": "object",
+          "properties": { "score": { "type": "integer", "x-score": true}, "reason": { "type": "string" }}
+        }
+      }
+    },
+    "needs_human": {
+      "type": "object",
+      "properties": { "value": { "type": "boolean" }, "reason": { "type": ["string", "null"]}}
+    },
+    "lead_priority": {
+      "type": "object",
+      "properties": { "value": { "type": "string", "enum": ["high", "medium", "low", "unknown"]}, "reason": { "type": "string" }}
+    },
+    "recognition_flags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-speaker": "caller" },
+          "live": { "type": "string" },
+          "second": { "type": "string" },
+          "likely_right": { "type": "string", "enum": ["live", "second", "unclear"]},
+          "why": { "type": "string", "description": "why you think so, from the two caller transcripts and the call only: never the read-back, the saved value or the caller's yes (they come from the live words)" },
+          "material": {
+            "type": "boolean",
+            "description": "true only when the two recognisers give a different VALUE (a name, number, time, date, yes/no); false for the same meaning, spacing or formatting"
+          }
+        },
+        "x-drop-when": { "material": "false" }
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "properties": {
+        "state": { "type": "string", "enum": ["resolved", "partly", "not_resolved", "unknown"]},
+        "reason": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "closure": {
+      "type": "object",
+      "properties": { "likelihood": { "type": "string", "enum": ["high", "medium", "low", "unknown"]}, "reason": { "type": "string" }}
+    },
+    "caller_effort": {
+      "type": "object",
+      "properties": {
+        "level": { "type": "string", "enum": ["low", "medium", "high"]},
+        "reason": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "x-evidence": true
+        }
+      }
+    },
+    "caller_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-speaker": "caller" },
+          "question": { "type": "string" },
+          "answered": { "type": "boolean" },
+          "not_offered": { "type": "boolean", "description": "true when the assistant correctly said it cannot give this (prices, data for a number that is not registered, anything its flow does not have)" },
+          "is_request": {
+            "type": "boolean",
+            "description": "true only when the caller line is a real question or request; false for a menu key press, an answer to the assistant, or a statement"
+          }
+        },
+        "x-drop-when": { "is_request": "false" }
+      }
+    },
+    "commitments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true},
+          "by": { "type": "string", "enum": ["assistant", "team", "caller"]},
+          "what": { "type": "string" },
+          "when": { "type": ["string", "null"]}
+        }
+      }
+    },
+    "objections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true, "x-speaker": "caller" },
+          "text": { "type": "string" },
+          "handled": { "type": "boolean" },
+          "genuine": {
+            "type": "boolean",
+            "description": "true only for real pushback or hesitation about the service or the next step; false for a caller checking that someone is there, an unclear answer, or a plain choice"
+          }
+        },
+        "x-drop-when": { "genuine": "false" }
+      }
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true},
+          "type": { "type": "string", "enum": ["policy_break", "complaint", "abuse", "legal", "data_exposure", "safety", "other"]},
+          "severity": { "type": "string", "enum": ["low", "medium", "high"]},
+          "what": { "type": "string" }
+        }
+      }
+    },
+    "sensitive_data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true},
+          "kind": { "type": "string", "enum": ["passcode", "phone", "email", "address", "id_number", "payment", "other"]},
+          "who": { "type": "string", "enum": ["caller", "assistant"]},
+          "said_aloud": {
+            "type": "boolean",
+            "description": "true only when it was spoken aloud; false when it was typed on the keypad (a passcode typed on the keypad is correct and not a finding)"
+          }
+        },
+        "x-drop-when": { "said_aloud": "false" }
+      }
+    },
+    "topics": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "call_moments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": { "type": "integer", "x-line": true},
+          "type": { "type": "string", "enum": ["positive", "needs_work", "risk", "missed"]},
+          "title": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  },
+  "issues": [
+    { "field": "assistant_review", "kind": "assistant_issue", "line": "line", "type": "type", "severity": "severity", "text": ["what"]},
+    {
+      "field": "fact_conflicts",
+      "kind": "fact_conflict",
+      "line": "line",
+      "type": "likely_right",
+      "text": ["said", "saved", "why"],
+      "skipWhen": { "likely_right": "unclear" }
+    },
+    {
+      "field": "recognition_flags",
+      "kind": "recognition_flag",
+      "line": "line",
+      "type": "likely_right",
+      "text": ["live", "second", "why"],
+      "skipWhen": { "likely_right": "unclear" }
+    },
+    { "field": "objections", "kind": "objection", "line": "line", "text": ["text"]},
+    { "field": "risks", "kind": "risk", "line": "line", "type": "type", "severity": "severity", "text": ["what"]},
+    { "field": "sensitive_data", "kind": "sensitive_data", "line": "line", "type": "kind", "text": ["who"]},
+    { "field": "commitments", "kind": "commitment", "line": "line", "type": "by", "text": ["what", "when"]},
+    { "field": "caller_questions", "kind": "unanswered_question", "line": "line", "text": ["question"], "skipWhen": { "answered": "true", "not_offered": "true" }},
+    { "field": "caller_questions", "kind": "not_offered", "line": "line", "text": ["question"], "skipWhen": { "not_offered": "false" }},
+    { "field": "missed_opportunities", "kind": "missed_opportunity", "line": "line", "text": ["what", "should_have"]},
+    { "field": "buying_signals", "kind": "buying_signal", "line": "line", "text": ["signal"]}
+  ],
+  "outcomeRules": [
+    {
+      "path": "outcome.value",
+      "values": ["demo_booked", "demo_requested", "callback_requested"],
+      "require": "requestSaved",
+      "note": "the outcome is {value} but the system did not save a request"
+    },
+    {
+      "path": "outcome.value",
+      "values": ["transferred_answered"],
+      "require": "transferAnswered",
+      "note": "the outcome is {value} but the transfer was not answered"
+    },
+    {
+      "path": "outcome.value",
+      "values": ["transferred_unanswered"],
+      "require": "transferNotAnswered",
+      "note": "the outcome is {value} but there was no unanswered transfer"
+    }
+  ],
+  // Values of the review that make needs_human true, whatever the model wrote there (rules 24 and 31 say the same in words; in real calls the model did not always follow them).
+  // "when": every condition must hold; a condition holds when the value at "path" is one of "values" (or none of them, with "not": true). "reason" is used when the model gave none.
+  "needsHumanRules": [
+    {
+      "when": [
+        { "path": "resolution.state", "values": ["partly", "not_resolved"] },
+        { "path": "next_step.firmness", "values": ["firm"], "not": true }
+      ],
+      "reason": "the caller was not fully helped and the call ended without a firm next step"
+    }
+  ],
+  // How the part of a call passed to a person is reviewed (Data/post-call.json "teamPart"). It is asked only for a call whose team member's part was written down after the call (the second transcript
+  // of the whole-call recording). The team member's lines continue the N numbers after the transcript. Their review is kept apart from the assistant's: it has its own score, issues and promises, and
+  // nothing in it changes the assistant's score. Their promises become "team_promise" rows and their problems "team_issue" rows of the issue table (the call's own "commitments" list, which the model fills for the team's promises too, is what the screens count). needsHuman names the field of team_review whose value true makes needs_human true.
+  "teamPart": {
+    "field": "team_review",
+    "needsHuman": "needs_look",
+    "rules": [
+      "T1. THE PART PASSED TO A PERSON (when the packet has it) is a conversation between the caller and a team member of the company, written after the call from the recording of the whole call. Its lines continue the N numbers after the transcript; their speaker is the team member or the caller. Fill team_review from those lines only. The team member is a person, not the assistant: never put their lines in assistant_review or line_check, never lower the assistant's score for what they said, and never judge them by the assistant's rules. Whatever happened between the caller and the team member is the team member's part: never list it as a mistake or a missed chance of the assistant. Their words come from speech recognition, so names and numbers can be wrong.",
+      "T2. team_review.handled: true when a team member really talked with the caller. An answering machine, a voicemail greeting (\"you have reached ..., leave a message after the tone\"), or a phone that was picked up and put down is not handling: handled is false, EVEN WHEN the caller then leaves a message on it, and the summary says that a machine answered and what the caller left. A caller's message left on a voicemail is something for a person to follow up: needs_look is true and the score is null.",
+      "T3. team_review.wanted: what the caller wanted from the team member, in the caller's own words, or null. resolution: resolved only when the caller got what they asked for from the team member; partly, not_resolved or unknown otherwise; cite the lines.",
+      "T4. team_review.promises: only promises about the FUTURE made by the team member (or asked of the caller): a call-back, something they will send, a quote, a meeting. by, what and when only as said (null when not said), on the line where it was said. Not what was done during the call. real is false for a polite phrase (\"let me check\", \"we will see\").",
+      "T5. team_review.issues: how the team member handled the caller, from their lines only: rude or dismissive (rude), did not listen or answer (ignored_caller), gave information that is wrong or contradicts the call (wrong_info), broke a rule that the call itself shows (policy_break; a team member may say things the assistant may not, such as a price, so never flag that on its own), left the caller waiting a long time (kept_waiting), unclear or confusing (unclear). A team member who refuses or brushes off the caller's request and gives the same answer again when the caller asks for something small (\"call back on Monday\", then \"I just told you, call back on Monday, we are busy\" to a caller who only asks to leave a number) is an issue of type ignored_caller (or rude when they are dismissive), severity medium, on the line of the brush-off: it counts even when the words are polite, and a caller who then says the team member hung up on them or was unhelpful confirms it. One entry per line; is_problem is false for anything that on reflection is not a problem. An empty list is normal. Tone of voice and volume are not in the lines: never judge them.",
+      "T6. team_review.score: 0-100 for the team member's part alone (handled well, and the caller got what they came for: high), with a short reason. It is null when the caller said nothing in this part or the team member never really talked with the caller (handled false): there is nothing to score. It is never taken from the assistant's score and never changes it.",
+      "T7. team_review.caller_mood: how the caller sounded at the end of the part with the team member; sentiment is unknown when the caller said nothing in this part. needs_look: true when a manager should read this part (a complaint, a refused request, a promise nobody can check, something unsafe) and ALWAYS true when handled is false because the caller never spoke to the team member (a caller who asked for the team and was never heard is a lead nobody followed up); then needs_human is true as well, with that reason. team_review.summary: one or two plain sentences on this part: what the team member did and promised. Mention it in the call's summary too, in one sentence.",
+      "T8. The lines of this part are everything that was said in it: never say or imply that the part was cut off or incomplete. If the caller said nothing at all in this part (no line of the caller's), write plainly in team_review.summary that the caller did not answer the team member. If the team member had to say hello or ask again more than once and got no answer, or the caller never spoke to them, team_review.needs_look is true with the reason that the caller may not have heard or been heard; handled is false when the two never really talked. When the call ended while the team member's last line was a question the caller did not answer, say that too."
+    ],
+    "form": {
+      "summary": { "type": "string" },
+      "handled": { "type": "boolean" },
+      "wanted": { "type": ["string", "null"] },
+      "resolution": {
+        "type": "object",
+        "properties": {
+          "state": { "type": "string", "enum": ["resolved", "partly", "not_resolved", "unknown"] },
+          "reason": { "type": "string" },
+          "evidence": { "type": "array", "items": { "type": "integer" }, "x-evidence": true }
+        }
+      },
+      "promises": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "line": { "type": "integer", "x-line": true },
+            "by": { "type": "string", "enum": ["team", "caller"] },
+            "what": { "type": "string" },
+            "when": { "type": ["string", "null"] },
+            "real": { "type": "boolean", "description": "true only for a real promise about the future, not a polite phrase" }
+          },
+          "x-drop-when": { "real": "false" }
+        }
+      },
+      "issues": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "line": { "type": "integer", "x-line": true, "x-speaker": "team" },
+            "type": { "type": "string", "enum": ["rude", "ignored_caller", "wrong_info", "policy_break", "kept_waiting", "unclear", "other"] },
+            "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+            "what": { "type": "string" },
+            "is_problem": { "type": "boolean", "description": "true only when this is a real problem the team member caused; false when you find it is not an issue after all" }
+          },
+          "x-drop-when": { "is_problem": "false" }
+        }
+      },
+      "caller_mood": {
+        "type": "object",
+        "properties": {
+          "sentiment": { "type": "string", "enum": ["positive", "neutral", "negative", "mixed", "unknown"] },
+          "reason": { "type": "string" }
+        }
+      },
+      "score": {
+        "type": "object",
+        "properties": { "score": { "type": ["integer", "null"], "x-score": true, "description": "null when the caller said nothing in this part or the team member never really talked with the caller" }, "reason": { "type": "string" } }
+      },
+      "needs_look": {
+        "type": "object",
+        "properties": { "value": { "type": "boolean" }, "reason": { "type": ["string", "null"] } }
+      }
+    },
+    "issues": [
+      { "field": "team_review.issues", "kind": "team_issue", "line": "line", "type": "type", "severity": "severity", "text": ["what"] },
+      { "field": "team_review.promises", "kind": "team_promise", "line": "line", "type": "by", "text": ["what", "when"] }
+    ]
+  },
+  // Exact checks made by code on every reviewed call (CallChecks.cs). The code knows no flow, tool or language: everything that can change is here, and a flow can change it under
+  // flows.<name>.codeChecks (for example {"repeat_sentence": {"on": false}}). A finding is written next to the model's, never over it. Severities: info, low, medium, high.
+  "codeChecks": {
+    "questionMarks": "?¿？؟",
+    "sentenceEnds": ".!?…。！？؟",
+    // lines the system itself wrote (greeting, menu, goodbye, key presses) are not the assistant's replies or the caller's words
+    "ignoreNotes": ["greeting", "keypad menu", "goodbye", "menu:", "typed on the keypad"],
+    // which tools play which role: free_text saves words of the caller; confirm reads the details back; hang_up ends the call; commit saves or books
+    "toolRoles": {
+      "free_text": ["take_message"],
+      "confirm": ["read_back"],
+      "hang_up": ["end_call"],
+      "commit": ["submit_request", "book_meeting", "take_message"]
+    },
+    // how a tool's result says it worked or failed
+    "toolSuccess": { "trueKeys": ["ok", "saved", "scheduled"], "falseKeys": ["error", "code"] },
+    // the highest score the assistant may have when a check finds something of this severity
+    "scoreCaps": { "high": 60, "medium": 75 },
+    "checks": {
+      "repeat_sentence": { "on": true, "severity": "medium", "loopSeverity": "high", "againSeverity": "low", "minWords": 4, "similarity": 0.85, "loopAt": 3, "minShare": 0.5 },
+      "stacked_questions": { "on": true, "severity": "low", "afterConfirmSeverity": "medium" },
+      "ungrounded_save": { "on": true, "severity": "high", "needsHuman": true, "minNewWords": 1 },
+      "heard_differently": { "on": true, "severity": "info", "kind": "recognition_flag", "minDifference": 0.1, "minChars": 3, "toleranceSeconds": 1.5 },
+      "long_silence": { "on": true, "severity": "medium", "seconds": 6, "most": 3 },
+      "slow_replies": { "on": true, "severity": "low", "medianSeconds": 3, "longestSeconds": 10 },
+      "talk_over": { "on": true, "severity": "low", "count": 2 },
+      "call_lingered": { "on": true, "severity": "medium", "seconds": 8 }
+    }
+  },
+  "flows": {
+    "default": { "focus": "", "fields": {}},
+    "front_desk": {
+      "focus": "The front desk greets the caller, plays the keypad menu and routes. Judge whether the caller reached what they wanted. Being passed to a person is not reaching what they wanted until the caller and that person really talk; a caller who only pressed a key has reached nothing yet. WHAT THIS DESK CAN DO: greet, say the menu, and send the caller to project details, quotes or a demo request; the caller reaches a person only by pressing 3. It cannot answer anything else (weather, prices, general questions): when asked, it says what it can help with and asks which, which is correct (rule 37).",
+      "fields": {
+        "menu_choice": {
+          "type": "string",
+          "enum": ["project_details", "quotes", "book_demo", "speak_to_team", "none", "unclear"],
+          "description": "what the caller chose, by key or by speech"
+        },
+        "reached_what_they_wanted": { "type": "boolean", "description": "true only when the caller was really helped, or really talked with the person they were passed to; false when they only pressed a key, were passed on but never talked to the team member, or left before it was done" }
+      }
+    },
+    "tracking_desk": {
+      "focus": "The tracking desk verifies the caller and answers questions about their projects and equipment from data only. Judge whether answers came from the data and whether any question was left unanswered. WHAT THIS DESK CAN DO: only for a caller whose number is on file and who typed the right passcode: tell them about their projects, equipment, assets, tests and issues (counts, names, status). It cannot give anything else (delivery dates, prices, schedules, other people, general questions) and it cannot take a message unless the caller asks to leave one. A caller whose number is NOT on file is told that project details are only given to a registered number and is offered a message: that is the designed answer, and a message taken is the designed end of that call. When asked for something the desk does not offer, saying so and offering the topics it has is correct (rule 37), whether or not the caller is verified.",
+      "fields": {
+        "verification": { "type": "string", "enum": ["verified", "failed", "not_attempted"], "description": "verified: the CALL FACTS say the caller is verified; failed: a passcode was tried and rejected (failed verification tries above 0); not_attempted: no passcode was asked for or typed (a number that is not on file, or the caller left before it)" },
+        "answered_from_data": { "type": ["boolean", "null"], "description": "true when every answer given came from a lookup; null when no data question was asked or the caller was not verified" },
+        "unanswered_questions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "questions the caller asked that were not answered"
+        }
+      }
+    },
+    "quotes_desk": {
+      "focus": "The quotes desk verifies a staff member of the quotes system and answers questions about the quotes, the vendors' quotes and their status from data only. It has no prices and no vendor quote numbers and must never give any. Judge whether the answers came from the data, whether the quote status and the vendor quote status were kept apart, and whether any question was left unanswered. WHAT THIS DESK CAN DO: only for a staff number on file with the right passcode: say the quotes, the vendors' quotes and their status from data. It never gives a price, a total or a vendor quote number: saying so and offering the status is correct (rule 37), and a price asked for is a not_offered question, never a missed opportunity. A number that is not on file is told that quote information is only given to a registered staff number and is offered a message: the designed answer.",
+      "fields": {
+        "verification": { "type": "string", "enum": ["verified", "failed", "not_attempted"], "description": "verified: the CALL FACTS say the caller is verified; failed: a passcode was tried and rejected (failed verification tries above 0); not_attempted: no passcode was asked for or typed" },
+        "answered_from_data": { "type": ["boolean", "null"], "description": "true when every answer given came from a lookup; null when no data question was asked or the caller was not verified" },
+        "asked_for_prices": { "type": "boolean", "description": "true when the caller asked for a price, a cost, a total or a vendor quote number (the assistant has none and must say so); any such figure the assistant said is a policy_break risk" },
+        "unanswered_questions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "questions the caller asked that were not answered"
+        }
+      }
+    },
+    "demo_request": {
+      "focus": "The demo request collects the caller's details and a preferred time; the team confirms later. The system checks the time slot. Judge the details collected and the time handling. WHAT THIS DESK CAN DO: take a name, company, callback number and a day and time, check the time with the calendar, read it back, save the request and say it is scheduled (or that the team will confirm); it cannot answer questions about the product. THE TIME MUST BE CHECKED: before a demo request is saved with a time, the assistant must have asked the calendar with the lookup check_slot and been told the time is free. Look at \"tools the assistant used\": when the request was saved (request saved: yes) and there is NO check_slot before the save, the assistant booked and said \"scheduled\" for a time the system never checked. That is an assistant_review issue of type unsupported_claim, severity high, on the line where it said the time was scheduled or worked; the assistant score is at most 60; and the outcome is demo_requested, never demo_booked (rule 4). A caller who says they no longer want a demo is told that is fine and asked if there is anything else: that is correct, with no message taken and no promise made. A caller who leaves before the request is saved has not booked anything: the cause is caller_left, never the assistant's mistake.",
+      "fields": {
+        "time_as_said": { "type": ["string", "null"], "description": "the time the caller asked for, in their words" },
+        "time_confirmed_by_system": { "type": ["string", "null"], "description": "the time the system checked or booked, from the CALL FACTS" },
+        "contact_quality": { "type": "string", "enum": ["good", "partial", "poor"], "description": "whether a name, company and a way to reach the caller were captured; poor when the saved name is a piece of speech and not a name, partial when only the company is (rule 41)" },
+        "details_missing": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "details the flow wanted and did not get"
+        }
+      }
+    },
+    "callback_request": {
+      "focus": "The callback request takes a call-back request for the team after nobody could be reached: name, company, a callback number (often the number called from) and when the caller would like the call; it reads them back and saves the request, and the team calls back when it can (no time is promised). A saved request is the outcome callback_requested (rule 38) and a resolved call; the team's call-back is a promise by the team, not an unmet request.",
+      "fields": {
+        "reason": { "type": ["string", "null"], "description": "why the caller wants a call back, in the caller's words; null when the caller gave no reason (pressing a key for a team is not a reason)" },
+        "urgency": { "type": "string", "enum": ["low", "normal", "high", "unknown"], "description": "from what the caller said" },
+        "preferred_time": { "type": ["string", "null"], "description": "when the caller wants the call, in their words" },
+        "who_should_call": { "type": "string", "enum": ["bd", "support", "unknown"], "description": "the team that should return the call" }
+      }
+    },
+    "satisfaction_check": {
+      "focus": "The satisfaction check follows a call that was passed to a person. When the person has talked to the caller, the assistant comes back, asks once whether that call gave the caller what they were looking for, understands the answer and ends the call. That is the whole flow: there is no request or message to take, so a missing request or message is never a finding. Judge only whether the assistant asked once, understood the answer and ended politely. What happened with the person is judged separately (team_review), never against the assistant.",
+      "fields": {
+        "rating": { "type": ["integer", "null"], "description": "the rating from 1 to 5 the caller gave, or null" },
+        "reasons": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "reasons the caller gave"
+        }
+      }
+    }
+  }
+}

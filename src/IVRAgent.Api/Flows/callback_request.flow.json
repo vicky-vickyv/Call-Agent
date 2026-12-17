@@ -1,0 +1,94 @@
+{
+  // Takes a CALL BACK request when the caller pressed 3 (the marketing team) and nobody could be rung or nobody answered (Agent:CallbackFlow). The call is already
+  // recognised by its number: the name and the callback number are filled from it ("prefill") and read back before the request is saved, so the caller is
+  // asked only for the company and when they would like the call. The application has no calendar and promises no time: the team calls back when it can.
+  // The request is saved as a row of dbo.Meeting (Data/sql/09-meetings.sql: kind bd_callback, status requested, linked to the call by its CallSid) and as a file in submissions/.
+  // Hot-reloaded: save it while the app runs and the NEXT call uses the new version. Format and rules: Flows/README.md
+  "agent": "callback_request",
+  "title": "Callback request",
+  "description": "Takes a call back request: name, company, callback number and when the caller would like the call. The team calls back.",
+
+  "organization": "our company",
+  "knowledge": "About: The assistant is an AI that answers the phone for our company. Never say a company, organisation or product name: there is none to say.\nWhat is not known: Do not describe what the company does or sells and do not give prices, hours or an address: you do not have them. Say so.",
+
+  "persona": {
+    "voice": "aura-2-thalia-en"
+  },
+
+  "capabilities": {
+    "can": [ "You can take a call back request: the caller's name, company, a callback number and when they would like the call. Someone from the team calls them back." ],
+    "cannot": [ "You cannot transfer the call to a person: nobody is free right now." ]
+  },
+
+  "queries": [
+    {
+      "name": "recognise_caller",
+      "describe": "finds the user whose phone number is the one this call comes from (the application's own list of callers: dbo.CallerAccess)",
+      "sql": "SELECT TOP (2) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND a.Realm = 'Projects' AND a.Last10 = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10)",
+      "know": {
+        "known_user_id": "user_id"
+      }
+    },
+    {
+      "name": "recognise_user",
+      "connection": "Projects",
+      "describe": "reads the user's first name, last name and group from their profile in the real database (read only)",
+      "sql": "SELECT TOP (1) LTRIM(RTRIM(f.val)) AS first_name, LTRIM(RTRIM(l.val)) AS last_name, ISNULL(CAST(SUBSTRING(g.val, CHARINDEX('<int>', g.val) + 5, CHARINDEX('</int>', g.val) - CHARINDEX('<int>', g.val) - 5) AS int), 0) AS user_group_id FROM dbo.aspnet_Users u LEFT JOIN dbo.aspnet_Profile pr ON pr.UserId = u.UserId OUTER APPLY (SELECT CAST(pr.PropertyNames AS nvarchar(max)) AS n, CAST(pr.PropertyValuesString AS nvarchar(max)) AS v) x OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('FirstName:S:', x.n), 0) + 12, 30) AS a) fa OUTER APPLY (SELECT CAST(LEFT(fa.a, CHARINDEX(':', fa.a) - 1) AS int) AS s, SUBSTRING(fa.a, CHARINDEX(':', fa.a) + 1, 30) AS b) fb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, fb.s + 1, CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int)) END AS val) f OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('LastName:S:', x.n), 0) + 11, 30) AS a) la OUTER APPLY (SELECT CAST(LEFT(la.a, CHARINDEX(':', la.a) - 1) AS int) AS s, SUBSTRING(la.a, CHARINDEX(':', la.a) + 1, 30) AS b) lb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, lb.s + 1, CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int)) END AS val) l OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('UserGroupID:S:', x.n), 0) + 14, 30) AS a) ga OUTER APPLY (SELECT CAST(LEFT(ga.a, CHARINDEX(':', ga.a) - 1) AS int) AS s, SUBSTRING(ga.a, CHARINDEX(':', ga.a) + 1, 30) AS b) gb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, gb.s + 1, CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int)) END AS val) g WHERE u.UserId = @known_user_id",
+      "know": {
+        "known_first_name": "first_name",
+        "known_last_name": "last_name",
+        "known_user_group_id": "user_group_id"
+      }
+    }
+  ],
+
+  "fields": [
+    { "name": "name",           "label": "name",            "required": true, "kind": "text",  "describe": "the caller's name",
+      "prefill": "{known_first_name}[ {known_last_name}]",
+      "hint": "Could I start with your name please?" },
+    { "name": "company",        "label": "company",         "required": true, "kind": "text",  "describe": "the company or organisation they are calling from",
+      "hint": "And what company are you calling from?" },
+    { "name": "phone",          "label": "callback number", "required": true, "kind": "phone", "describe": "the best number to reach them on, TYPED on the keypad: the application saves it, never ask for it by voice. When they want another number than the one known, ask them to type it on the keypad and press the pound key",
+      "prefill": "{callerNumber}",
+      "hint": "Please type the best phone number to reach you on, on your keypad, then press the pound key." },
+    { "name": "preferred_time", "label": "best time",       "required": true, "kind": "text",  "describe": "when the caller would like the call, exactly as they said it (for example 'this afternoon')",
+      "hint": "When would be a good time for the team to call you back?" }
+  ],
+
+  "completion": {
+    "kind": "callback_request",
+    "label": "call back request",
+    "confirmBefore": true,
+    "readBack": "So that's {name} from {company}, and we'll call you back on {phone}; the best time for you is {preferred_time}.",
+    "say": "Tell {name} that their request is in and that someone from the team will call them back as soon as they can.",
+    "closing": "Thanks, {name}. Your request is in, and someone from the team will call you back as soon as they can. Goodbye.",
+    "endAfterSave": true,
+    "save": {
+      "connection": "Data",
+      "table": "dbo.Meeting",
+      "columns": {
+        "MeetingRef": "{requestId}",
+        "CallSid": "{callSid}",
+        "Kind": "bd_callback",
+        "Source": "transfer_unanswered",
+        "Title": "Call back: {name}, {company}",
+        "Channel": "phone",
+        "DurationMinutes": "15",
+        "CustomerName": "{name}",
+        "CompanyName": "{company}",
+        "Phone": "{phone}",
+        "ProjectsUserId": "{known_user_id}",
+        "PreferredText": "{preferred_time}"
+      }
+    }
+  },
+
+  "rules": [
+    "Keep names exactly as the caller says them: never correct their spelling.",
+    "Once the caller has told you their name themselves, use their first name now and then, as a person would (\"Thanks, Mark.\", \"Great, Mark, and which company are you with?\"), at most once every few replies and never in two replies in a row. A name the call already knew from the number is not one they told you: never say it before the read-back.",
+    "The caller was passed here because nobody from the team could take the call, and they were just told so: do not greet them again and do not apologise again. Go straight to the first detail you still need.",
+    "Details the call already knows (the number on file, the number that called) are in the call state: do not ask for them. They are read back with the rest before the request is saved, and the caller may correct them.",
+    "The caller may give several details in one sentence: take them all, and do not ask for them again.",
+    "Never promise a time for the call back: the team calls when it can."
+  ]
+}

@@ -1,0 +1,130 @@
+{
+  // THE FRONT DESK: the flow a call starts in (Agent:DefaultFlow). It greets, plays the keypad menu and only ROUTES: key 1 (or "my project
+  // details") goes to tracking_desk, key 2 (or "I want a demo") to demo_request. It answers and collects nothing itself.
+  // Hot-reloaded: save it while the app runs and the NEXT call uses the new version. Format and rules: Flows/README.md
+  "agent": "front_desk",
+  "title": "Front desk",
+  "description": "Greets the caller and sends them to the right assistant: their project details, or a demo request.",
+
+  // It only sends the caller on: no message for the team is offered to the model at all (no field), so "something else" is answered with what it can help with
+  "takesMessages": false,
+
+  "organization": "our company",
+  "knowledge": "About: The assistant is an AI that answers the phone for our company. Never say a company, organisation or product name: there is none to say.\nWhat is not known: Do not describe what the company does or sells and do not give prices, hours or an address: you do not have them. Say so.",
+
+  "persona": {
+    // The same for every caller: no name (it is said only after the passcode) and no organisation name. The menu after it is the same for everyone too.
+    "greeting": "Hi, this is {persona}, an AI assistant.",
+    // The name the dashboard shows for a recognised caller (the first one whose values are all known; a [ ] part is optional). Nothing is said with it.
+    "callerName": [ "{known_first_name}[ {known_last_name}]", "{known_sales_first_name}" ],
+    "voice": "aura-2-thalia-en"
+  },
+
+  // Spoken right after the greeting, in the same first reply. A key is one press: 1, 2 and 4 switch to another flow, 3 passes the call to the team, 0 says the menu again.
+  // Several keys are not a menu key (ignored). Speaking works at every point: "or just tell me what you need".
+  // EVERY CALLER HEARS ALL FOUR KEYS (1 Dec 2026). Keys 1 and 4 still give data only to a registered number with its passcode (knownBy / sayKnown below).
+  // The menu by caller is switched off: to hear only the keys a caller can use again, put this back after "say" (the first whose values are all known is spoken;
+  // "say" is then the menu of a number that is not on file, e.g. "Press 2 for a demo or 3 for the team, or just tell me what you need."):
+  //   "sayFor": [
+  //     { "known": [ "known_user_id", "known_sales_user_id" ], "say": "Press 1 for projects, 4 for quotes or 3 for the team, or just tell me what you need." },
+  //     { "known": [ "known_user_id" ], "say": "Press 1 for your project details or 3 for the team, or just tell me what you need." },
+  //     { "known": [ "known_sales_user_id" ], "say": "Press 4 for quotes or 3 for the team, or just tell me what you need." }
+  //   ],
+  "menu": {
+    "say": "Press 1 for project details, 2 for a demo, 3 for marketing, 4 for quotes, or just tell me.",
+    "repeatKey": "0",
+    "options": [
+      // a fixed line, no request to the model: a caller the number is on file for is asked for the passcode; any other is told that project details go to a registered number
+      { "key": "1", "label": "project details", "flow": "tracking_desk",
+        "say": "Project details are only given to a registered phone number. If you'd like me to pass a message to the team, tell me what it is.",
+        "knownBy": "known_user_id",
+        "sayKnown": "Sure, your project details. Please type your passcode on the keypad, then press the pound key." },
+      { "key": "2", "label": "book a demo", "flow": "demo_request", "say": "Sure, let's set up a demo request." },
+      // Passes the call to a person: "marketing" is a name in the settings (Agent:Transfers), where the phone number lives. Nobody to ring: the caller's details are taken instead.
+      { "key": "3", "label": "speak to the marketing team", "transfer": "marketing", "say": "Connecting you to our marketing team, please hold." },
+      // quotes of the Sales database: like key 1, a fixed line; a number on file in the Sales list of callers is asked for the passcode, any other is told that quotes go to a registered staff number
+      { "key": "4", "label": "quotes", "flow": "quotes_desk",
+        "say": "Quote information is only given to a registered staff phone number. If you'd like me to pass a message to the team, tell me what it is.",
+        "knownBy": "known_sales_user_id",
+        "sayKnown": "Sure, the quotes. Please type your passcode on the keypad, then press the pound key." }
+    ]
+  },
+
+  // Who is calling: when the call starts, the number that called is checked in each client database the settings list (Agent:RecognizeNumberFrom, by "realm"), all at the same time:
+  // Projects (key 1) by the mobile phone in the user's profile (and the application's own list of test callers, dbo.CallerAccess), Sales (key 4) by dbo.CallerAccess.
+  // What it finds is known for the rest of the call, also in the flows the caller is sent to. It decides what keys 1 and 4 say (knownBy); the greeting never names the caller.
+  "queries": [
+    {
+      "name": "recognise_caller",
+      "realm": "Projects",
+      "describe": "finds the user whose phone number is the one this call comes from (the application's own list of callers: dbo.CallerAccess)",
+      "sql": "SELECT TOP (2) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND a.Realm = 'Projects' AND a.Last10 = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10)",
+      "know": {
+        "known_user_id": "user_id"
+      }
+    },
+    {
+      "name": "recognise_user",
+      "connection": "Projects",
+      "realm": "Projects",
+      "describe": "reads the user's first name, last name, group and role from their profile in the real database (read only)",
+      "sql": "SELECT TOP (1) LTRIM(RTRIM(f.val)) AS first_name, LTRIM(RTRIM(l.val)) AS last_name, ISNULL(CAST(SUBSTRING(g.val, CHARINDEX('<int>', g.val) + 5, CHARINDEX('</int>', g.val) - CHARINDEX('<int>', g.val) - 5) AS int), 0) AS user_group_id, CASE WHEN EXISTS (SELECT 1 FROM dbo.aspnet_UsersInRoles ur JOIN dbo.aspnet_Roles r ON r.RoleId = ur.RoleId WHERE ur.UserId = u.UserId AND r.RoleName = 'Administrator') THEN 1 ELSE 0 END AS is_admin FROM dbo.aspnet_Users u LEFT JOIN dbo.aspnet_Profile pr ON pr.UserId = u.UserId OUTER APPLY (SELECT CAST(pr.PropertyNames AS nvarchar(max)) AS n, CAST(pr.PropertyValuesString AS nvarchar(max)) AS v) x OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('FirstName:S:', x.n), 0) + 12, 30) AS a) fa OUTER APPLY (SELECT CAST(LEFT(fa.a, CHARINDEX(':', fa.a) - 1) AS int) AS s, SUBSTRING(fa.a, CHARINDEX(':', fa.a) + 1, 30) AS b) fb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, fb.s + 1, CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int)) END AS val) f OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('LastName:S:', x.n), 0) + 11, 30) AS a) la OUTER APPLY (SELECT CAST(LEFT(la.a, CHARINDEX(':', la.a) - 1) AS int) AS s, SUBSTRING(la.a, CHARINDEX(':', la.a) + 1, 30) AS b) lb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, lb.s + 1, CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int)) END AS val) l OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('UserGroupID:S:', x.n), 0) + 14, 30) AS a) ga OUTER APPLY (SELECT CAST(LEFT(ga.a, CHARINDEX(':', ga.a) - 1) AS int) AS s, SUBSTRING(ga.a, CHARINDEX(':', ga.a) + 1, 30) AS b) gb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, gb.s + 1, CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int)) END AS val) g WHERE u.UserId = @known_user_id",
+      "know": {
+        "known_first_name": "first_name",
+        "known_last_name": "last_name",
+        "known_user_group_id": "user_group_id",
+        "known_is_admin": "is_admin"
+      }
+    },
+    // THE NUMBER CHECK of the client database: the number that called is the mobile phone (CellPhone) of exactly ONE user's profile. It runs after the
+    // two above (the application's own list of test callers), so a number on file here wins; a number found in neither stays unknown. It also finds the
+    // user's company (user group) and whether they have the Administrator role: what decides which projects are theirs (tracking_desk).
+    {
+      "name": "recognise_client_user",
+      "connection": "Projects",
+      "realm": "Projects",
+      "describe": "finds the user of the client database whose mobile phone in their profile is the number this call comes from, with their name, company and role (read only)",
+      "sql": "SELECT TOP (2) CONVERT(varchar(36), u.UserId) AS user_id, LTRIM(RTRIM(f.val)) AS first_name, LTRIM(RTRIM(l.val)) AS last_name, ISNULL(CAST(SUBSTRING(g.val, CHARINDEX('<int>', g.val) + 5, CHARINDEX('</int>', g.val) - CHARINDEX('<int>', g.val) - 5) AS int), 0) AS user_group_id, CASE WHEN EXISTS (SELECT 1 FROM dbo.aspnet_UsersInRoles ur JOIN dbo.aspnet_Roles r ON r.RoleId = ur.RoleId WHERE ur.UserId = u.UserId AND r.RoleName = 'Administrator') THEN 1 ELSE 0 END AS is_admin FROM dbo.aspnet_Users u JOIN dbo.aspnet_Profile pr ON pr.UserId = u.UserId OUTER APPLY (SELECT CAST(pr.PropertyNames AS nvarchar(max)) AS n, CAST(pr.PropertyValuesString AS nvarchar(max)) AS v) x OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('CellPhone:S:', x.n), 0) + 12, 30) AS a) ca OUTER APPLY (SELECT CAST(LEFT(ca.a, CHARINDEX(':', ca.a) - 1) AS int) AS s, SUBSTRING(ca.a, CHARINDEX(':', ca.a) + 1, 30) AS b) cb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(cb.b, CHARINDEX(':', cb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, cb.s + 1, CAST(LEFT(cb.b, CHARINDEX(':', cb.b) - 1) AS int)) END AS val) c OUTER APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.val, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', '') AS digits) cd OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('FirstName:S:', x.n), 0) + 12, 30) AS a) fa OUTER APPLY (SELECT CAST(LEFT(fa.a, CHARINDEX(':', fa.a) - 1) AS int) AS s, SUBSTRING(fa.a, CHARINDEX(':', fa.a) + 1, 30) AS b) fb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, fb.s + 1, CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int)) END AS val) f OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('LastName:S:', x.n), 0) + 11, 30) AS a) la OUTER APPLY (SELECT CAST(LEFT(la.a, CHARINDEX(':', la.a) - 1) AS int) AS s, SUBSTRING(la.a, CHARINDEX(':', la.a) + 1, 30) AS b) lb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, lb.s + 1, CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int)) END AS val) l OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('UserGroupID:S:', x.n), 0) + 14, 30) AS a) ga OUTER APPLY (SELECT CAST(LEFT(ga.a, CHARINDEX(':', ga.a) - 1) AS int) AS s, SUBSTRING(ga.a, CHARINDEX(':', ga.a) + 1, 30) AS b) gb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, gb.s + 1, CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int)) END AS val) g WHERE LEN(cd.digits) >= 10 AND RIGHT(cd.digits, 10) = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10)",
+      "know": { "known_user_id": "user_id", "known_first_name": "first_name", "known_last_name": "last_name", "known_user_group_id": "user_group_id", "known_is_admin": "is_admin" }
+    },
+    // The same two steps for the staff of the second database (Sales, key 4): their ids and names are kept under other names (known_sales_*), so the two databases never meet.
+    // quotes_desk has the same two queries; they run here because this flow starts the call.
+    {
+      "name": "recognise_sales_caller",
+      "realm": "Sales",
+      "describe": "finds the Sales staff member whose phone number is the one this call comes from (the application's own list of callers: dbo.CallerAccess, realm Sales)",
+      "sql": "SELECT TOP (2) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND a.Realm = 'Sales' AND a.Last10 = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10)",
+      "know": {
+        "known_sales_user_id": "user_id"
+      }
+    },
+    {
+      "name": "recognise_sales_user",
+      "connection": "Sales",
+      "realm": "Sales",
+      "describe": "reads the staff member's first name from the Sales database (read only)",
+      "sql": "SELECT TOP (1) LTRIM(RTRIM(u.FirstName)) AS first_name FROM dbo.Users u WHERE u.Net_UserID = @known_sales_user_id AND u.IsActive = 1",
+      "know": {
+        "known_sales_first_name": "first_name"
+      }
+    }
+  ],
+
+  "capabilities": {
+    "can": [ "You can send the caller to the assistant for their project details (their projects, equipment, assets, tests and issues), to the assistant for the quotes and their status (for Sales staff) or to the assistant that takes a demo request." ],
+    "cannot": [ "You cannot answer about a caller's projects yourself, and you cannot take a demo request yourself: the other assistants do that once you have handed the caller over. You cannot pass the call to a person yourself: only the caller can, by pressing 3." ]
+  },
+
+  "handoffs": [
+    { "to": "tracking_desk", "when": "the caller wants their project details: their projects, equipment, assets, tests or issues", "say": "Sure, your project details." },
+    { "to": "demo_request", "when": "the caller wants a demo of the product, or to see how it works", "say": "Sure, let's set up a demo request." },
+    { "to": "quotes_desk", "when": "the caller wants to know about quotes, vendors' quotes or the status of a quote", "say": "Sure, the quotes." }
+  ],
+
+  "rules": [
+    "You only send the caller to the right assistant. As soon as you know what they want, hand over with hand_off: never ask for their details yourself.",
+    "If the caller asks for something else (the weather, prices, anything), never only say you cannot help: in the same short sentence say that you can help with their project details, the quotes or book a demo, and ask which one they want.",
+    "If the caller asks what the keys do, tell them what the menu says.",
+    "If the caller asks to speak to a person, to sales or to marketing, tell them in one short sentence to press 3 on their keypad."
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  // Takes a demo: who is calling and WHEN. The day and time the caller asks for are checked by the application against the calendar (the lookup check_slot): a free time inside
+  // the opening hours is set, a taken one is answered with the nearest free times. The model never decides a time and never says one is booked: only after the application has put the
+  // meeting on the calendar does the caller hear "scheduled" (completion.closingScheduled); if the calendar cannot be reached the caller hears that the request is in and the team
+  // confirms the time. Reached from front_desk (key 2, or "I want a demo"). No passcode: anyone may ask.
+  // The request is saved as a row of dbo.Meeting (Data/sql/09-meetings.sql: kind demo, status requested, linked to the call by its CallSid) and as a file in submissions/.
+  // Hot-reloaded: save it while the app runs and the NEXT call uses the new version. Format and rules: Flows/README.md
+  "agent": "demo_request",
+  "title": "Demo booking",
+  "description": "Takes a demo request: name, company, callback number and the day and time they would like it. The team confirms the time.",
+
+  "organization": "our company",
+  "knowledge": "About: The assistant is an AI that answers the phone for our company. Never say a company, organisation or product name: there is none to say.\nWhat is not known: Do not describe what the company does or sells and do not give prices, hours or an address: you do not have them. Say so.",
+
+  "persona": {
+    "voice": "aura-2-thalia-en"
+  },
+
+  "capabilities": {
+    "can": [ "You can take a demo request: the caller's name, company, a callback number and the day and rough time they would like to see the demo. Someone from the team confirms the time with them." ]
+  },
+
+  // Who is calling: the number that called is looked up in the application's own list of callers and the user's name is read from the real database. What it finds fills the details the caller would
+  // otherwise be asked for ("prefill"); they are read back before the request is saved, so the caller can correct them.
+  "queries": [
+    {
+      "name": "check_slot",
+      "system": "check_slot",
+      "describe": "checks whether a day and a time the caller asked for may be booked for the meeting (the application's own check of its calendar, and the opening hours) and gives the nearest free times when it may not; with no exact time, only a part of the day or nothing, it gives free times to offer",
+      "args": [
+        { "name": "day",  "describe": "the day the caller asked for, as YYYY-MM-DD (work it out from today's date); leave it out when they named none" },
+        { "name": "time", "describe": "the time of day the caller asked for, in 24 hours as HH:MM, also when they say around or about it (around eleven in the morning is 11:00) or say an hour of the 24-hour clock (fourteen is 14:00, seventeen thirty is 17:30); leave it out only when they named no hour (this evening, whenever, as soon as possible)" },
+        { "name": "part", "describe": "when there is no exact time: the part of the day they named: morning, afternoon, evening, or any" },
+        { "name": "said", "describe": "the caller's own words for the day and time, as they said them", "kind": "text" }
+      ]
+    },
+    {
+      "name": "recognise_caller",
+      "describe": "finds the user whose phone number is the one this call comes from (the application's own list of callers: dbo.CallerAccess)",
+      "sql": "SELECT TOP (2) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND a.Realm = 'Projects' AND a.Last10 = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10)",
+      "know": {
+        "known_user_id": "user_id"
+      }
+    },
+    {
+      "name": "recognise_user",
+      "connection": "Projects",
+      "describe": "reads the user's first name, last name and group from their profile in the real database (read only)",
+      "sql": "SELECT TOP (1) LTRIM(RTRIM(f.val)) AS first_name, LTRIM(RTRIM(l.val)) AS last_name, ISNULL(CAST(SUBSTRING(g.val, CHARINDEX('<int>', g.val) + 5, CHARINDEX('</int>', g.val) - CHARINDEX('<int>', g.val) - 5) AS int), 0) AS user_group_id FROM dbo.aspnet_Users u LEFT JOIN dbo.aspnet_Profile pr ON pr.UserId = u.UserId OUTER APPLY (SELECT CAST(pr.PropertyNames AS nvarchar(max)) AS n, CAST(pr.PropertyValuesString AS nvarchar(max)) AS v) x OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('FirstName:S:', x.n), 0) + 12, 30) AS a) fa OUTER APPLY (SELECT CAST(LEFT(fa.a, CHARINDEX(':', fa.a) - 1) AS int) AS s, SUBSTRING(fa.a, CHARINDEX(':', fa.a) + 1, 30) AS b) fb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, fb.s + 1, CAST(LEFT(fb.b, CHARINDEX(':', fb.b) - 1) AS int)) END AS val) f OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('LastName:S:', x.n), 0) + 11, 30) AS a) la OUTER APPLY (SELECT CAST(LEFT(la.a, CHARINDEX(':', la.a) - 1) AS int) AS s, SUBSTRING(la.a, CHARINDEX(':', la.a) + 1, 30) AS b) lb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, lb.s + 1, CAST(LEFT(lb.b, CHARINDEX(':', lb.b) - 1) AS int)) END AS val) l OUTER APPLY (SELECT SUBSTRING(x.n, NULLIF(CHARINDEX('UserGroupID:S:', x.n), 0) + 14, 30) AS a) ga OUTER APPLY (SELECT CAST(LEFT(ga.a, CHARINDEX(':', ga.a) - 1) AS int) AS s, SUBSTRING(ga.a, CHARINDEX(':', ga.a) + 1, 30) AS b) gb OUTER APPLY (SELECT CASE WHEN CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int) > 0 THEN SUBSTRING(x.v, gb.s + 1, CAST(LEFT(gb.b, CHARINDEX(':', gb.b) - 1) AS int)) END AS val) g WHERE u.UserId = @known_user_id",
+      "know": {
+        "known_first_name": "first_name",
+        "known_last_name": "last_name",
+        "known_user_group_id": "user_group_id"
+      }
+    }
+  ],
+
+  "fields": [
+    { "name": "name",           "label": "full name",       "required": true, "kind": "text",  "describe": "the caller's full name",
+      "prefill": "{known_first_name}[ {known_last_name}]",
+      "hint": "Could I start with your full name please?" },
+    { "name": "company",        "label": "company",         "required": true, "kind": "text",  "describe": "the name of the company or organisation they are calling from, as they say it. An answer that is not a company name (a day or a time, a sentence about the meeting such as 'we can schedule that on Thursday', yes or no, or keys pressed on the keypad) is never the company: do not save it as one, take what it is for (a day or a time goes to check_slot) and ask for the company again",
+      "hint": "And what company are you calling from?" },
+    { "name": "phone",          "label": "callback number", "required": true, "kind": "phone", "describe": "the best number to reach them on, TYPED on the keypad: the application saves it, never ask for it by voice. When they want another number than the one known, ask them to type it on the keypad and press the pound key",
+      "prefill": "{callerNumber}",
+      "hint": "Please type the best phone number to reach you on, on your keypad, then press the pound key." },
+    { "name": "when",           "label": "meeting time",    "required": true, "kind": "text",  "slot": true, "describe": "the day and time of the demo: set by the application when it accepts a day and a time (the lookup check_slot), never by you",
+      "hint": "Which day, and what time suits you?" }
+  ],
+
+  "completion": {
+    "kind": "demo_request",
+    "label": "demo request",
+    "confirmBefore": true,
+    "readBack": "So that's {name} from {company}, for {when}, and we'll call you on {phone}.",
+    "say": "Tell {name} that their demo request is in and that someone from the team will confirm the time with them very soon.",
+    "closing": "Thanks, {name}. Your demo request is in, and someone from the team will confirm the time with you very soon. Goodbye.",
+    "closingScheduled": "Thanks, {name}. Your demo is scheduled for {when}. Goodbye.",
+    "endAfterSave": true,
+    "save": {
+      "connection": "Data",
+      "table": "dbo.Meeting",
+      "columns": {
+        "MeetingRef": "{requestId}",
+        "CallSid": "{callSid}",
+        "Kind": "demo",
+        "Source": "caller_asked",
+        "Title": "Demo: {name}, {company}",
+        "Channel": "video",
+        "CustomerName": "{name}",
+        "CompanyName": "{company}",
+        "Phone": "{phone}",
+        "ProjectsUserId": "{known_user_id}",
+        "PreferredText": "{slot_said}",
+        "StartsAtUtc": "{slot_start_utc}",
+        "EndsAtUtc": "{slot_end_utc}",
+        "TimeZone": "{slot_zone}",
+        "SyncStatus": "{sync_status}"
+      }
+    }
+  },
+
+  "rules": [
+    "Keep names exactly as the caller says them: never correct their spelling.",
+    "Once the caller has told you their name themselves, use their first name now and then, as a person would (\"Thanks, Mark.\", \"Great, Mark, and which company are you with?\"), at most once every few replies and never in two replies in a row. A name the call already knew from the number is not one they told you: never say it before the read-back.",
+    "The caller may give several details in one sentence: take them all, and do not ask for them again.",
+    "The TIME of the demo is never saved by you: when the caller gives a day and a time, ask for the lookup check_slot, and say what its answer says. Any day and any time is fine: only a time that has passed or is already taken is refused, then offer the nearest free times it gives and let the caller choose; do not suggest times of your own and do not say a day or an hour is not allowed.",
+    "MORNING OR NIGHT: the speech recognition often writes AM as PM. When the caller's time is at night (from nine PM to five AM, for example 'eleven PM'), do not call check_slot yet: ask once, in a short question, whether they mean that hour in the morning or at night ('Eleven in the morning, or eleven at night?'), then call check_slot with the hour they confirm. When they have said 'morning', 'afternoon' or 'evening' with the hour, take it as they said it and do not ask.",
+    "If the caller says they do not want a demo any more, do not take a message and do not promise anyone will get back to them: say that is fine and ask if there is anything else you can help with.",
+    "The team can only reach the caller at a definite time, so the time must be exact. If the caller gives only a part of the day ('this evening', 'in the morning'), no time at all ('whenever', 'as soon as possible', 'I do not know') or only a day, never take it as the time and never pick one for them: ask for check_slot with no time (the day if they named one, and the part of the day: morning, afternoon, evening or any), and offer the free times it gives, in a short question like 'I have <time>, <time> or <time>: which suits you?'. Only when they say any of them is fine or that they cannot choose, offer the first one and ask if it is all right; a hello, a hmm or silence chooses nothing: ask again which one suits them.",
+    "You were handed this caller from the front desk: do not greet them again, go straight to the first detail you still need.",
+    "Ask only for what the call state lists under Still needed, one at a time in that order. Details the call already knows (the number on file, the number that called) are in the call state: do not ask for them. They are read back with the rest before the request is saved, and the caller may correct them."
+  ]
+}
