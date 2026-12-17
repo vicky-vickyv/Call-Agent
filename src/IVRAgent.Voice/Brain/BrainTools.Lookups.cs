@@ -18,6 +18,8 @@ public sealed partial class BrainTools
     // Answered: the lookup was answered from what this call already looked up (it found something), so what it is about is in hand again
     public sealed record LookupPlan(DataQuery? Query, IReadOnlyDictionary<string, string?> Values, string? EarlyResult, string LogLine, FlowQuery? Source = null, bool AsksCaller = false, bool FromMemory = false, bool System = false, bool Answered = false)
     {
+        public int Turn { get; init; }   // the turn it was prepared in: a result that comes back after a newer turn changes nothing
+
         public bool Runs => Query is not null || System;
     }
 
@@ -88,6 +90,11 @@ public sealed partial class BrainTools
                 if (value is not null && !string.IsNullOrWhiteSpace(arg.Kind) && _callerWords is not null
                     && !Grounding.Check(new FlowField { Name = arg.Name, Label = arg.Describe, Kind = arg.Kind.Equals("digits", StringComparison.OrdinalIgnoreCase) ? "phone" : arg.Kind }, value, _callerWords()).Ok)
                     value = null;   // not what the caller said: a made-up passcode is as good as none
+
+                // an answer the flow takes from the keypad only (typedAnswer "saidInstead") counts only when those keys were typed
+                if (value is not null && _flow.TypedAnswer is { SaidInstead.Length: > 0 } keysOnly && keysOnly.Query.Equals(query.Name, StringComparison.OrdinalIgnoreCase)
+                    && keysOnly.Argument.Equals(arg.Name, StringComparison.OrdinalIgnoreCase) && !KeypadText.WasTyped(_callerWords?.Invoke(), value))
+                    value = null;
 
                 // A number-like argument (digits, phone) that holds no digit at all is not a number the caller said, whatever the words are ("It's done.",
                 // "I pressed the keypad"): it is not checked against the database and it costs no try. Seen live: a caller lost 2 of 3 tries without
@@ -223,183 +230,6 @@ public sealed partial class BrainTools
         return w;
     }
 
-    // Is this one of the names? The whole of what was said is part of it, or (a words slot) every word is: a word of 3 letters or fewer as a whole word (or its plural)
-    private static bool IsNamed(string name, IReadOnlyList<string> words) => words.All(w =>
-        w.Length > 3 ? name.Contains(w, StringComparison.OrdinalIgnoreCase)
-        : System.Text.RegularExpressions.Regex.IsMatch(name, $"(?<![a-z0-9]){System.Text.RegularExpressions.Regex.Escape(w)}s?(?![a-z0-9])", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
-
-    // ── the caller's words and the data's names ─────────────────────────────
-
-    // What the model's values became: Args go to the query, Asked to the result's looked_for; TakenAs: what was said and the names it stands for; Also: the same query with the words
-    // as they were said (FlowQuery.Also), its rows minus Names; Unsure: the answer when it is not clear which name was meant (nothing is run)
-    public sealed record NameResolution(Dictionary<string, string> Args, Dictionary<string, string> Asked, Dictionary<string, object> TakenAs, string? Unsure = null, string? Note = null,
-        LookupRequest? Also = null, IReadOnlyList<string>? AlsoNot = null, string? Words = null);
-
-    // The names the caller's words stand for (NameMatch), for the arguments that name one of the caller's own things: what the model gave is only ever compared with THEIR names
-    public async Task<NameResolution> ResolveNamesAsync(LookupRequest request, CancellationToken ct)
-    {
-        var query = _flow.Queries.First(q => q.Name.Equals(request.Query, StringComparison.OrdinalIgnoreCase));
-        var args = request.Args.Where(a => query.Args.Any(x => x.Name.Equals(a.Key, StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrWhiteSpace(a.Value))
-            .ToDictionary(a => a.Key, a => a.Value.Trim(), StringComparer.OrdinalIgnoreCase);
-        var asked = new Dictionary<string, string>(args, StringComparer.OrdinalIgnoreCase);
-        var takenAs = new Dictionary<string, object>();
-        var notes = new List<string>();
-        var generic = Policy.Policy.Current.GenericWords;
-
-        foreach (var arg in query.Args.Where(a => args.ContainsKey(a.Name)))
-        {
-            var listName = arg.Names ?? query.Named.GetValueOrDefault(arg.Name);
-            if (listName is null || arg.Words > 0 || await NamesAsync(listName, ct) is not { } theirs)
-                continue;
-            var said = args[arg.Name];
-            var match = NameMatch.Find(said, theirs, AlsoCalled(listName), generic);
-            if (match.How is NameMatch.How.Unsure || (match.Taken && arg.Names is null && match.Names.Count > 1 && !match.Names.All(n => n.Contains(said, StringComparison.OrdinalIgnoreCase))))
-            {
-                _lookups.AddWords(NameWatch.WordsIn(string.Join(' ', match.Names)));
-                return new NameResolution(args, asked, takenAs, Json(new { ok = false, unclear = arg.Name, said, may_be = match.Names, instruction = T("templateUnsure") }), $"\"{said}\" may be {string.Join(" or ", match.Names)}");
-            }
-            if (!match.Taken)
-            {
-                notes.Add($"\"{said}\" is none of {listName}");   // for the flow's alsoCalled: what callers say that nothing stands for
-                continue;
-            }
-            if (arg.Names is not null)
-            {
-                args[arg.Name] = $"|{string.Join('|', match.Names)}|";
-                asked[arg.Name] = string.Join(", ", match.Names);
-                ShowAll(args, match.Names.Count);
-            }
-            else if (match.Names.Count == 1 && !match.Names[0].Contains(said, StringComparison.OrdinalIgnoreCase))
-                args[arg.Name] = asked[arg.Name] = match.Names[0];
-            if (match.Names.Count > 1 || !match.Names[0].Contains(said, StringComparison.OrdinalIgnoreCase))
-                takenAs[said] = match.Names;
-            if (match.How != NameMatch.How.Same || match.Names.Count > 1)
-                notes.Add($"\"{said}\" -> {string.Join(" + ", match.Names)} ({match.How})");
-        }
-
-        // words that are the everyday name of a kind: the kind is looked for, not the letters
-        LookupRequest? also = null;
-        IReadOnlyList<string>? alsoNot = null;
-        string? words = null;
-        foreach (var arg in query.Args.Where(a => a.Kinds is not null && args.ContainsKey(a.Name)))
-        {
-            var said = words = args[arg.Name];
-            if (await NamesAsync(arg.Kinds!, ct) is not { } kinds || NameMatch.Find(said, kinds, AlsoCalled(arg.Kinds!), generic, head: true) is not { Taken: true } match)
-                continue;
-            var names = $"|{string.Join('|', match.Names)}|";
-            if (query.Args.FirstOrDefault(a => arg.Kinds!.Equals(a.Names, StringComparison.OrdinalIgnoreCase) && !args.ContainsKey(a.Name)) is { } own)
-            {
-                if (own.Name.Equals(query.Also, StringComparison.OrdinalIgnoreCase))
-                {
-                    also = new LookupRequest(query.Name, args.Where(a => !a.Key.Equals("top", StringComparison.OrdinalIgnoreCase)).ToDictionary(a => a.Key, a => a.Value, StringComparer.OrdinalIgnoreCase));
-                    alsoNot = match.Names;
-                }
-                args[own.Name] = names;
-                asked[own.Name] = string.Join(", ", match.Names);
-                args.Remove(arg.Name);
-                asked.Remove(arg.Name);
-                ShowAll(args, match.Names.Count);
-            }
-            else
-                args[$"{arg.Name}_kinds"] = names;
-            takenAs[said] = match.Names;
-            notes.Add($"\"{said}\" -> {string.Join(" + ", match.Names)} ({match.How})");
-        }
-        return new NameResolution(args, asked, takenAs, null, notes.Count > 0 ? string.Join("; ", notes) : null, also, alsoNot, words);
-    }
-
-    // Several names were meant: a "top 1" the model gave would show only one of them
-    private static void ShowAll(Dictionary<string, string> args, int names)
-    {
-        if (names > 1 && args.TryGetValue("top", out var top) && int.TryParse(top, System.Globalization.CultureInfo.InvariantCulture, out var rows) && rows < names)
-            args.Remove("top");
-    }
-
-    private IReadOnlyDictionary<string, List<string>>? AlsoCalled(string listName) =>
-        _flow.Queries.FirstOrDefault(q => q.Name.Equals(listName, StringComparison.OrdinalIgnoreCase))?.AlsoCalled;
-
-    // ── a template of the lean mode ─────────────────────────────────────────
-
-    // Runs one template the model named (prepared by PrepareLookup) and gives the model what the APPLICATION makes of the rows: the values ready to speak, the total,
-    // the ratios and differences the flow names (worked out here, never by the model), and the caller's own choices when what they named finds nothing.
-    // asked: the values as the model gave them, for the result's looked_for
-    // names: what the caller's words turned out to stand for (ResolveNamesAsync); also: its Also, prepared
-    public async Task<(string ResultJson, string LogLine)> RunTemplateAsync(LookupPlan plan, IReadOnlyDictionary<string, string> asked, CancellationToken ct, NameResolution? names = null, LookupPlan? also = null)
-    {
-        if (plan.EarlyResult is { } early)
-            return (early, plan.LogLine);
-        if (plan.Query is null || plan.Source is null || _data is null)
-            return (Json(new { ok = false, error = "not available" }), $"{plan.LogLine} not run");
-        // a list and how its matches are split are asked with the same values, at the same time
-        var splitTask = plan.Source.Split is { Length: > 0 } splitName && _flow.Queries.FirstOrDefault(q => q.Name.Equals(splitName, StringComparison.OrdinalIgnoreCase)) is { } companion
-            ? _data.QueryAsync(new DataQuery(companion.Name, companion.Connection, companion.Sql, companion.MaxRows, 5, companion.Args.Where(a => a.Like).Select(a => a.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)),
-                plan.Values, _context.Tag, ct)
-            : null;
-        var alsoTask = also?.Query is { } alsoQuery ? _data.QueryAsync(alsoQuery, also.Values, _context.Tag, ct) : null;
-        var result = await _data.QueryAsync(plan.Query, plan.Values, _context.Tag, ct);
-        var alsoRows = alsoTask is not null && await alsoTask is { Ok: true } found ? found.Rows : [];
-        var split = splitTask is null ? null : await splitTask;
-        if (!result.Ok)
-            return (Json(new { ok = false, error = "the lookup is not available right now", instruction = T("lookupUnavailable") }), $"{plan.LogLine} failed");
-        LearnKeyterms(plan.Source, result.Rows);
-        Hold(plan);
-
-        // a name that is none of the caller's own (FlowQuery.Named): said as such, with what they do have
-        var notTheirs = new List<string>();
-        var choices = new List<string>();
-        foreach (var (argument, list) in plan.Source.Named)
-        {
-            var arg = plan.Source.Args.First(a => a.Name.Equals(argument, StringComparison.OrdinalIgnoreCase));
-            if (arg.Names is not null)
-            {
-                var given = (plan.Values.GetValueOrDefault(arg.Name) ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries);
-                if (given.Length > 0 && await NamesAsync(list, ct) is { } own && !given.Any(g => own.Contains(g, StringComparer.OrdinalIgnoreCase)))
-                {
-                    notTheirs.Add(string.Join(" ", given));
-                    choices.AddRange(own.Where(n => !choices.Contains(n)));
-                }
-                continue;
-            }
-            var words = (arg.Words > 0 ? Enumerable.Range(1, arg.Words).Select(i => plan.Values.GetValueOrDefault($"{arg.Name}_{i}")) : [plan.Values.GetValueOrDefault(arg.Name)])
-                .Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w!.Trim().Replace("[%]", "%").Replace("[_]", "_").Replace("[[]", "[")).ToList();
-            if (words.Count == 0 || await NamesAsync(list, ct) is not { } theirs)
-                continue;
-            if (!theirs.Any(n => arg.Words > 0 ? IsNamed(n, words) : n.Contains(words[0], StringComparison.OrdinalIgnoreCase)))
-            {
-                notTheirs.Add(string.Join(" ", words));
-                choices.AddRange(theirs.Where(n => !choices.Contains(n)));
-            }
-        }
-
-        // words that find nothing at all: the closest names they do have, to ask which was meant
-        IReadOnlyList<string> closest = [];
-        if (result.Rows.Count == 0 && notTheirs.Count == 0 && names?.Words is { } said && names.TakenAs.Count == 0 && plan.Source.Nearest is { } nearest && await NamesAsync(nearest, ct) is { } known)
-            closest = NameMatch.Closest(said, known, 3);
-
-        var otherKinds = names?.AlsoNot is { } kinds && plan.Source.Also is { } column
-            ? alsoRows.Where(r => !kinds.Contains(r.GetValueOrDefault(column), StringComparer.OrdinalIgnoreCase)).Select(r => (IReadOnlyDictionary<string, string?>)r.Take(2).ToDictionary(c => c.Key, c => c.Value)).ToList()
-            : [];
-        return (TemplateAnswer.Json(plan.Source, plan.Values, result, notTheirs, choices, asked, split is { Ok: true, Truncated: false } ? split.Rows : null, names?.TakenAs, otherKinds, closest),
-            $"{plan.LogLine}: {result.Rows.Count} row(s) ({result.Ms} ms){(names?.Note is { } note ? $" [{note}]" : "")}");
-    }
-
-    // Every name a list query of the flow gives (its first column): what the verification fetched, else asked now. Null when it cannot be had, or may be cut (a full page):
-    // then nobody is told that something is not theirs.
-    private async Task<IReadOnlyList<string>?> NamesAsync(string listName, CancellationToken ct)
-    {
-        if (_flow.Queries.FirstOrDefault(q => q.Name.Equals(listName, StringComparison.OrdinalIgnoreCase)) is not { } list)
-            return null;
-        var rows = _lookups.RowsOf(list.Name);
-        if (rows.Count == 0)
-        {
-            if (PrepareLookup(new LookupRequest(list.Name, new Dictionary<string, string>())) is not { Query: { } query } plan
-                || await _data!.QueryAsync(query, plan.Values, _context.Tag, ct) is not { Ok: true } result)
-                return null;
-            rows = result.Rows;
-        }
-        return rows.Count >= list.MaxRows ? null : rows.Select(r => r.Values.FirstOrDefault()).OfType<string>().ToList();
-    }
-
     // The queries that recognise the caller run once, as the call starts, on the call's own values (the number that called): no question to
     // the caller, no model. Exactly one row makes its columns KNOWN for the rest of the call; none, several, or a call without the number
     // leaves the caller unknown (and asked for everything). Known is never verified. Returns what to log (names of columns, never values).
@@ -418,6 +248,30 @@ public sealed partial class BrainTools
         return string.Join("; ", lines.SelectMany(l => l));
     }
 
+    // One recognising query, tried again while it fails or does not answer in time. The limit covers the whole try, the connection too.
+    // Result null: no try answered.
+    private async Task<(QueryResult? Result, int Tries)> RecognitionQueryAsync(DataQuery query, IReadOnlyDictionary<string, string?> values, CancellationToken ct)
+    {
+        var tries = Math.Max(1, _context.RecognitionTries);
+        var limit = TimeSpan.FromMilliseconds(Math.Max(100, _context.RecognitionTryMs));
+        QueryResult? result = null;
+        for (var attempt = 1; ; attempt++)
+        {
+            using var oneTry = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            oneTry.CancelAfter(limit);
+            try
+            {
+                result = await _data!.QueryAsync(query, values, _context.Tag, oneTry.Token).WaitAsync(limit, ct);
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                result = null;
+            }
+            if (result is { Ok: true } || attempt >= tries)
+                return (result, attempt);
+        }
+    }
+
     private async Task<IReadOnlyList<string>> RecogniseRealmAsync(IReadOnlyList<FlowQuery> queries, CancellationToken ct)
     {
         var lines = new List<string>();
@@ -429,9 +283,9 @@ public sealed partial class BrainTools
                 lines.Add($"{query.Name}: not run (the call has no value for it)");
                 continue;
             }
-            var result = await _data!.QueryAsync(plan.Query, plan.Values, _context.Tag, ct);
-            if (!result.Ok)
-                lines.Add($"{query.Name}: failed, the caller stays unknown");
+            var (result, tries) = await RecognitionQueryAsync(plan.Query, plan.Values, ct);
+            if (result is not { Ok: true })
+                lines.Add($"{query.Name}: failed, the caller stays unknown ({tries} tries)");
             else if (result.Rows.Count != 1)
                 lines.Add($"{query.Name}: {result.Rows.Count} row(s), the caller stays unknown ({result.Ms} ms)");
             else
@@ -440,7 +294,7 @@ public sealed partial class BrainTools
                 var known = query.Know.Where(m => row.TryGetValue(m.Value, out var v) && !string.IsNullOrWhiteSpace(v))
                     .Select(m => KeyValuePair.Create(m.Key, row[m.Value]!)).ToList();
                 _lookups.SetKnown(known);
-                lines.Add($"{query.Name}: the number is on file, known: {string.Join(", ", known.Select(k => k.Key))} ({result.Ms} ms)");
+                lines.Add($"{query.Name}: the number is on file, known: {string.Join(", ", known.Select(k => k.Key))} ({result.Ms} ms{(tries > 1 ? $", try {tries}" : "")})");
             }
         }
         return lines;
@@ -479,7 +333,7 @@ public sealed partial class BrainTools
                 var prefetched = await PrefetchAsync(verifying, ct);   // what the flow wants at hand once the caller is verified, fetched now and given in the same result
                 return (Json(new
                 {
-                    ok = true, verified = true, rows = result.Rows,
+                    ok = true, verified = true, rows = RowsForModel(verifying, result.Rows),
                     prefetched = prefetched.Count == 0 ? null : prefetched,
                     their_last_message = LastWords(300),
                     instruction = T(prefetched.Count == 0 ? "lookupVerified" : "lookupVerifiedWithData"),
@@ -506,16 +360,16 @@ public sealed partial class BrainTools
         _lookups.PutResult(ResultKey(plan.Query!.Name, plan.Values), plan.Query.Name, RowsJson(result.Rows), answer);
         LearnKeyterms(plan.Source, result.Rows);
         Hold(plan);
-        Interlocked.Exchange(ref _offeredGroups, plan.Source is { Groups: { } groups } source && ListFollowUps.AreGroups(result.Rows, groups) ? new OfferedGroups(source, plan.Values, result.Rows) : null);
         return (answer, $"{plan.LogLine}: {result.Rows.Count} row(s) ({result.Ms} ms)");
     }
 
-    // The groups a list lookup gave instead of names (its flow "groups" setting, see ListFollowUps), with the values it ran with: the caller's next turn may pick one of them
-    public sealed record OfferedGroups(FlowQuery Query, IReadOnlyDictionary<string, string?> Values, IReadOnlyList<IReadOnlyDictionary<string, string?>> Rows);
-    private OfferedGroups? _offeredGroups;
-
-    // The groups last offered, taken once: they are for the caller's very next turn only (a later "cedar ridge" is a new question, not a pick)
-    public OfferedGroups? TakeOfferedGroups() => Interlocked.Exchange(ref _offeredGroups, null);
+    // A verification's row without the ids it was verified by: the application keeps them, the model only learns that it worked
+    private List<Dictionary<string, string?>>? RowsForModel(FlowQuery verifying, IReadOnlyList<IReadOnlyDictionary<string, string?>> rows)
+    {
+        var hidden = verifying.Remember.Where(m => !_flow.AiSees.Contains(m.Key, StringComparer.OrdinalIgnoreCase)).Select(m => m.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var shown = rows.Select(r => r.Where(c => !hidden.Contains(c.Key)).ToDictionary(c => c.Key, c => c.Value)).Where(r => r.Count > 0).ToList();
+        return shown.Count == 0 ? null : shown;
+    }
 
     // The same lookup asked again with the same arguments: its key (what a reply already asked is not run again)
     public static string LookupKey(LookupRequest request) => ResultKey(request.Query, request.Args.ToDictionary(a => a.Key, a => (string?)a.Value));

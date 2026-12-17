@@ -34,12 +34,4 @@ public static class Permissions
         PageAnalytics, PageInsights, PagePerformance, PageJobs, PageKnowledge, PageAdmin,
     ];
 
-    // Review rows shown on Overview, Call history, and Leads, and on the intelligence pages.
-    public static readonly string[] CallReviewPages =
-    [
-        PageOverview, PageCalls, PageLeads, PageAnalytics, PageInsights, PagePerformance,
-    ];
-
-    // Opening one call from Overview or Call history.
-    public static readonly string[] CallDetailPages = [PageOverview, PageCalls];
 }

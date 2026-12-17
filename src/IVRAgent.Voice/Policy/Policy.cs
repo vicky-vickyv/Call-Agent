@@ -17,7 +17,7 @@ public sealed class Policy
     [
         "greeting", "goodbye", "fallback", "unavailable", "numberNotInData", "consent",
         "messagePassedOn", "thanks", "checking",
-        "readBackFirst", "readBackAgain", "readBackClose", "closing",
+        "readBackFirst", "readBackAgain", "readBackClose", "slotFreeLine", "closing",
         "submittedInstruction", "messageInstruction",
         "toolSubmitConfirm", "toolSubmitAuto", "toolMessage",
         "replyMessage", "replyMessageOnly",
@@ -28,9 +28,9 @@ public sealed class Policy
         "saveNextReadBack", "saveNextSubmit", "saveNextUnchanged", "saveNextAsk", "readBackInstruction", "submitSayLike", "submitThenGoodbye",
         "endCallNote", "messageAlreadyTaken", "lookupNeedsVerification", "lookupVerifiedWithData", "lookupMissingArgument", "lookupMissingItem", "lookupVerified",
         "lookupSeveralMatches", "lookupTooMany", "handOffAlreadySaved", "handOffNoSuchTarget", "handOffTooMany", "handOffUnavailable",
-        "handOffInstruction", "handOffInstructionSaid", "roundLookupResult", "roundHeardNote", "roundRefused", "roundSubmitRefused", "roundHandOffSaid",
+        "handOffInstruction", "handOffInstructionSaid", "roundLookupResult", "roundHeardNote", "roundRefused", "roundSubmitRefused", "roundSubmitAlready", "roundHandOffSaid",
         "roundHandOffNotSaid", "roundSaidNothing", "memoryPhoneDigits", "memoryEmailShape", "memoryAlreadySubmitted", "memoryStillMissing",
-        "submitAlready", "submitMissing", "submitNotConfirmed", "submitNoReadBack", "submitSameTurn", "submitChanged", "submitStale", "endUnsent", "stateSummary",
+        "submitAlready", "submitMissing", "submitNotConfirmed", "submitNotHeard", "submitNoReadBack", "submitSameTurn", "submitChanged", "submitStale", "endUnsent", "stateSummary",
         "stateNothing", "stateSubmitted", "stateNotSubmitted", "stateAwaitingYes", "groundingRefusal", "groundingQuestion", "groundingDigits", "groundingEmail",
         "groundingText", "menuNotOnMenu", "transferNobody",
         "promptToday", "slotAccepted", "slotNotBookable", "slotNoneFree", "slotUnavailable", "slotUnavailableWords", "slotFieldRefused", "slotWhy_past", "slotWhy_taken", "slotWhy_off_grid", "slotWhy_none_that_day", "slotChoose", "slotWhy_choose", "stateSlotNote",
@@ -43,6 +43,13 @@ public sealed class Policy
 
     // Words that say nothing of WHICH kind of thing is meant ("units", "equipment"): left out when the caller's words are matched with a name (NameMatch)
     public List<string> GenericWords { get; set; } = [];
+
+    // What a model gives for an argument that names one of the caller's own things when it means ALL of them ("all", "all of theirs"): the argument is left out, so
+    // the lookup covers all of theirs. Seen 3 Dec 2026: the model copied the result's own label back as a project and was told it is not theirs.
+    public List<string> AllWords { get; set; } = [];
+
+    // The caller's words that answer a read-back: a clear yes, and what takes a yes back (Brain/CallerYes)
+    public ConfirmPolicy Confirm { get; set; } = new();
 
     // The sentences, by key; {placeholders} and [ optional parts ] are filled like TextTemplate does
     public Dictionary<string, string> Texts { get; set; } = new();
@@ -114,9 +121,18 @@ public sealed class Policy
             problems.Add("guard.passedOnLine and guard.neutralLine are required: they replace a sentence the guard stops");
         if (string.IsNullOrWhiteSpace(Guard.Refusal))
             problems.Add("guard.refusal is required: it tells a flow's author why a phrase was refused");
+        if (Confirm.Yes.Count == 0 || Confirm.NotYes.Count == 0)
+            problems.Add("confirm.yes and confirm.notYes are required: without them no caller's yes to a read-back is recognised and no request could be saved");
         problems.AddRange(Prompt.Problems());
         return problems;
     }
+}
+
+// Phrases, matched as whole words in the caller's words after a read-back (Brain/CallerYes)
+public sealed class ConfirmPolicy
+{
+    public List<string> Yes { get; set; } = [];
+    public List<string> NotYes { get; set; } = [];
 }
 
 // Sentences that must never be spoken (each a regular expression), and what is said instead

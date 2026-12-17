@@ -20,7 +20,7 @@ const countBy=(arr,f)=>arr.reduce((o,x)=>{const k=f(x)||'unknown';o[k]=(o[k]||0)
 const CAT_C=['var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)'];
 const catColor=i=>CAT_C[i%CAT_C.length];
 
-let data=null, analysis=[], flows=[], session={authenticated:false,displayName:null}, meetings={available:false,reason:null,meetings:[]}, jobs={available:false,reason:null,jobs:[]}, users={available:false,users:[]}, leadStatus={};
+let data=null, analysis=[], flows=[], session={authenticated:false,displayName:null}, meetings={available:false,reason:null,meetings:[]}, jobs={available:false,reason:null,jobs:[]}, users={available:false,users:[]}, leadStatus={}, leadBoard=null;
 let busy=false, current='overview', dismissed=new Set();
 let callFilter='all', callQuery='', sortKey='startedAt', sortDir=-1, sevFilter='all', outFilter='all', callsView='list', catFilter='all', callCat='all', catView='mix';
 let page=0; const pageSize=12;
@@ -101,14 +101,15 @@ async function load(silent){if(busy)return;busy=true;try{
   if(!ensurePage()){$('#view').innerHTML=deniedPage();buildNav();return}
   const range=rangeParams();
   const review=canAny([PAGE_PERM.overview,PAGE_PERM.calls,PAGE_PERM.leads,PAGE_PERM.analytics,PAGE_PERM.insights,PAGE_PERM.performance]);
-  const [dash,anRes,flowRes,meetRes,jobRes,userRes,leadRes]=await Promise.all([
+  const [dash,anRes,flowRes,meetRes,jobRes,userRes,leadRes,boardRes]=await Promise.all([
     api('/api/dashboard/data?'+range),
     review?api('/api/analysis?'+range+'&limit=200').catch(()=>null):Promise.resolve(null),
     can(PAGE_PERM.knowledge)?api('/api/setup/flows').catch(()=>null):Promise.resolve(null),
     can(PAGE_PERM.appointments)?api('/api/dashboard/meetings?'+range).catch(()=>null):Promise.resolve(null),
     can(PAGE_PERM.jobs)?api('/api/dashboard/jobs?'+range).catch(()=>null):Promise.resolve(null),
     can(PAGE_PERM.admin)?api('/api/dashboard/users').catch(()=>null):Promise.resolve(null),
-    can(PAGE_PERM.leads)?api('/api/dashboard/leads').catch(()=>null):Promise.resolve(null)
+    can(PAGE_PERM.leads)?api('/api/dashboard/leads').catch(()=>null):Promise.resolve(null),
+    can(PAGE_PERM.leads)?api('/api/dashboard/lead-board?'+range).catch(()=>null):Promise.resolve(null)
   ]);
   if(jobRes&&jobRes.ok){jobs=await jobRes.json();if(!Array.isArray(jobs.jobs))jobs.jobs=[];}else jobs={available:false,reason:'The post-call jobs could not be loaded.',jobs:[]};
   if(userRes&&userRes.ok){users=await userRes.json();if(!Array.isArray(users.users))users.users=[];}else users={available:false,users:[]};
@@ -123,8 +124,10 @@ async function load(silent){if(busy)return;busy=true;try{
   if(flowRes&&flowRes.ok){const j=await flowRes.json();flows=j.loaded||j.flows||[];if(!Array.isArray(flows))flows=[];}
   if(leadRes&&leadRes.ok){const j=await leadRes.json();const next={};(j.leads||[]).forEach(x=>{if(x.callSid&&(x.status==='new'||x.status==='contacted'||x.status==='done'))next[x.callSid]=x.status});leadStatus=next}
   else if(leadRes&&!silent) toast('Lead status could not be loaded.');
-  // Silent auto-refresh keeps data fresh in memory without rebuilding the page (avoids Latest calls blink).
-  if(silent&&before===current) refreshBadges();
+  if(boardRes&&boardRes.ok){const j=await boardRes.json();if(j.available===false){if(!Array.isArray(leadBoard))leadBoard=null;if(!silent)toast(j.reason||'Leads could not be grouped.')}else leadBoard=Array.isArray(j.customers)?j.customers:[]}
+  else if(!silent)leadBoard=null;
+  // Silent auto-refresh keeps other pages still (avoids Latest calls blink) and redraws the leads board.
+  if(silent&&before===current){refreshBadges();if(current==='leads')render(true)}
   else{render(false);refreshBadges()}
 }catch(e){if(e.message!=='auth'){if(!silent)toast('Dashboard data could not be refreshed.')}if(!data)$('#view').innerHTML=`<div class="empty"><div class="ico t-rose">${icon('alert')}</div><b style="color:var(--ink)">Unable to load dashboard</b>Check that the app is running and you are signed in.</div>`}
 finally{busy=false}}
@@ -147,7 +150,7 @@ function buildNav(){const att=attention().length;const leadN=leadItems().filter(
 function attention(){const items=[];const seen=new Set();
   live().forEach(x=>{const id='l'+x.callSid;seen.add(x.callSid);items.push({id,ico:'phone',t:'t-teal',title:`Live call · ${safe(x.caller)}`,sub:`${safe(x.status)} · ${fDur(x.durationSeconds)}`,act:()=>openCall(encodeURIComponent(x.callSid))})});
   analysis.filter(a=>a.NeedsHuman===true||a.NeedsHuman===1||a.NeedsHuman==='1').forEach(a=>{const sid=a.CallSid;if(seen.has(sid))return;seen.add(sid);const c=calls().find(x=>x.callSid===sid);items.push({id:'h'+sid,ico:'headset',t:'t-rose',title:`Human follow-up · ${labelOf(c)}`,sub:a.Summary||a.NeedsHumanReason||'Flagged by AI review',act:()=>openCall(encodeURIComponent(sid))})});
-  leadItems().filter(r=>r.status==='new'&&!seen.has(r.id)).forEach(r=>{seen.add(r.id);const kind=String(r.priority||'').toLowerCase()==='request'?'cal':(/high/.test(String(r.priority||''))?'flag':'users');items.push({id:'r'+r.id,ico:kind,t:/high/.test(String(r.priority||''))?'t-rose':'t-amber',title:`${nice(r.priority==='request'?'New request':r.priority)} · ${r.name}`,sub:r.reason||r.phone||'Open lead',act:()=>openCall(encodeURIComponent(r.id))})});
+  leadItems().filter(r=>r.status==='new').forEach(r=>{const sid=r.openCallSid||r.id;if(!sid||seen.has(sid)||(r.requests||[]).some(q=>seen.has(q.callSid)))return;seen.add(sid);const kind=String(r.priority||'').toLowerCase()==='request'?'cal':(/high/.test(String(r.priority||''))?'flag':'users');items.push({id:'r'+sid,ico:kind,t:/high/.test(String(r.priority||''))?'t-rose':'t-amber',title:`${nice(r.priority==='request'?'New request':r.priority)} · ${r.name}`,sub:r.reason||r.phone||'Open lead',act:()=>openCall(encodeURIComponent(sid))})});
   return items.filter(i=>!dismissed.has(i.id))}
 function qItem(it){return `<div class="qi" data-q="${it.id}"><div class="ico ${it.t}">${icon(it.ico)}</div><div class="body" onclick="runQ('${it.id}')"><b>${esc(it.title)}</b><small>${esc(it.sub)}</small></div><button class="done" type="button" onclick="resolveQ('${it.id}')" aria-label="Mark resolved">${icon('check')}</button></div>`}
 function runQ(id){const it=attention().find(i=>i.id===id);it&&it.act()}
@@ -242,25 +245,68 @@ function overview(){
     </section>
   </div>`}
 
-// Leads: the requests callers saved during calls (the call history's RequestSaved), plus the follow-ups the AI reviews flag. A call is one card.
-// The column is the status saved for that call (dbo.LeadFollowUp). A call with no row is New.
+// Leads: one card per customer. Requests from every qualifying call stay on that card. The column follows the requests: any new request puts the card in New.
+// Until the grouped board is available, each qualifying call is still its own card.
 const REQ_KIND={demo_request:'Demo request',callback_request:'Callback request',satisfaction_check:'Message for the team'};
-function leadColumn(id){const s=leadStatus[id];return s==='contacted'||s==='done'?s:'new'}
+function groupStatus(reqs){const s=reqs.map(r=>r.status==='contacted'||r.status==='done'?r.status:'new');return s.includes('new')?'new':s.includes('contacted')?'contacted':'done'}
+function leadColumn(id){
+  if(Array.isArray(leadBoard)){const c=leadBoard.find(x=>x.id===id);if(c){const reqs=(c.requests||[]).filter(r=>r&&r.callSid&&!deletedCalls.has(r.callSid));if(reqs.length)return groupStatus(reqs)}}
+  const s=leadStatus[id];return s==='contacted'||s==='done'?s:'new'}
+function leadHeading(name,phone){const n=String(name||'').trim();return n||phone||'Unknown caller'}
 function leadItems(){
+  if(Array.isArray(leadBoard))return leadItemsFromBoard();
   const flagged=leadsFromReviews(), seen=new Set(flagged.map(x=>x.id));
-  const saved=calls().filter(c=>c.requestSaved&&!seen.has(c.callSid)).map(c=>({id:c.callSid,requestId:c.requestId||null,name:labelOf(c),
+  const saved=calls().filter(c=>c.requestSaved&&!seen.has(c.callSid)).map(c=>({id:c.callSid,requestId:c.requestId||null,name:leadHeading(A(c.callSid).CustomerName,labelOf(c)),
     reason:`${REQ_KIND[String(c.endFlow||'').toLowerCase()]||'Request'} saved during the call`,phone:c.caller||'',status:leadColumn(c.callSid),when:c.startedAt,priority:'request'}));
   return [...flagged,...saved]}
+function leadItemsFromBoard(){
+  const out=[];
+  for(const c of leadBoard){
+    const reqs=(Array.isArray(c.requests)?c.requests:[]).filter(r=>r&&r.callSid&&!deletedCalls.has(r.callSid));
+    if(!reqs.length)continue;
+    const top=reqs[0];
+    out.push({id:c.id,openCallSid:top.callSid,name:c.name||'Unknown caller',phone:c.phone||'',status:groupStatus(reqs),priority:top.priority||'medium',reason:top.reason||'',when:top.when||null,requests:reqs});
+  }
+  return out}
 function leadsFromReviews(){
   return analysis.filter(a=>a.NeedsHuman===true||a.NeedsHuman===1||a.NeedsHuman==='1'||String(a.Outcome||'').toLowerCase().includes('callback')||String(a.Intent||'').toLowerCase().includes('callback')||String(a.LeadPriority||'').toLowerCase()==='high')
-    .map(a=>{const c=calls().find(x=>x.callSid===a.CallSid);return{id:a.CallSid,name:labelOf(c),reason:(a.NeedsHuman===true||a.NeedsHuman===1||a.NeedsHuman==='1'?a.NeedsHumanReason:null)||a.Summary||nice(a.Intent),phone:c?.caller||'',status:leadColumn(a.CallSid),when:c?.startedAt||a.StartedAt,priority:a.LeadPriority||'medium'}})}
+    .map(a=>{const c=calls().find(x=>x.callSid===a.CallSid);return{id:a.CallSid,name:leadHeading(a.CustomerName,labelOf(c)),reason:(a.NeedsHuman===true||a.NeedsHuman===1||a.NeedsHuman==='1'?a.NeedsHumanReason:null)||a.Summary||nice(a.Intent),phone:c?.caller||'',status:leadColumn(a.CallSid),when:c?.startedAt||a.StartedAt,priority:a.LeadPriority||'medium'}})}
+const leadHistoryOpen=new Set();
+function leadCard(r){
+  const reqs=Array.isArray(r.requests)?r.requests.filter(q=>q&&q.callSid):[];
+  const latest=reqs[0]||r;
+  const open=encodeURIComponent(latest.callSid||r.openCallSid||r.id);
+  const head=`<div class="kt"><b>${esc(r.name)}</b><span class="tag">${nice(latest.priority||r.priority)}</span></div>`;
+  const phone=`<div class="meta"><span>${icon('phone')}${esc(r.phone||'—')}</span></div>`;
+  const current=`<p>${esc(latest.reason||r.reason||'')}</p><div class="meta"><span>${icon('clock')}${fDate(latest.when||r.when)}</span></div>`;
+  const older=reqs.slice(1);
+  let history='';
+  if(older.length){
+    const expanded=leadHistoryOpen.has(r.id);
+    const lines=older.map(q=>`<div class="hist" onclick="leadHistOpen(event,'${encodeURIComponent(q.callSid)}')"><p>${esc(q.reason||'')}</p><div class="meta"><span class="tag">${nice(q.priority)}</span><span>${icon('clock')}${fDate(q.when)}</span><span>${esc(nice(q.status||'new'))}</span></div><div class="meta"><span class="sid">${esc(q.callSid)}</span></div></div>`).join('');
+    history=`<div class="rh"><button type="button" class="rh-btn" data-id="${esc(r.id)}" aria-expanded="${expanded?'true':'false'}" onclick="leadHistoryToggle(event)"><span>Request History</span>${icon('arrow')}</button><div class="rh-panel"${expanded?'':' hidden'}>${lines}</div></div>`;
+  }
+  return `<div class="kc" data-lead="${esc(r.id)}" onclick="leadOpen(event,'${open}')">${head}${phone}${current}${history}</div>`;
+}
 let leadDragId=null, leadDragging=false;
-function leadOpen(e,id){if(leadDragging)return;openCall(id)}
+function leadHistoryToggle(e){
+  e.stopPropagation();
+  e.preventDefault();
+  const btn=e.currentTarget;
+  const id=btn.getAttribute('data-id')||'';
+  const panel=btn.nextElementSibling;
+  const open=btn.getAttribute('aria-expanded')!=='true';
+  btn.setAttribute('aria-expanded',open?'true':'false');
+  if(panel)panel.hidden=!open;
+  if(open)leadHistoryOpen.add(id);else leadHistoryOpen.delete(id);
+}
+function leadOpen(e,id){if(leadDragging)return;if(e.target.closest&&(e.target.closest('.hist')||e.target.closest('.rh-btn')))return;openCall(id)}
+function leadHistOpen(e,id){e.stopPropagation();if(leadDragging)return;openCall(id)}
 function leadDragStart(e){leadDragId=e.currentTarget.dataset.lead||'';leadDragging=true;e.dataTransfer.setData('text/plain',leadDragId);e.dataTransfer.effectAllowed='move';e.currentTarget.classList.add('drag')}
 function leadDragEnd(e){e.currentTarget.classList.remove('drag');$$('#view .col.over').forEach(c=>c.classList.remove('over'));setTimeout(()=>{leadDragging=false},200)}
 function leadDragOver(e){if(!leadDragId)return;e.preventDefault();e.dataTransfer.dropEffect='move';e.currentTarget.classList.add('over')}
 function leadDragLeave(e){if(e.currentTarget.contains(e.relatedTarget))return;e.currentTarget.classList.remove('over')}
-function leadDrop(e){e.preventDefault();const col=e.currentTarget.getAttribute('data-col');const id=leadDragId;e.currentTarget.classList.remove('over');leadDragId=null;if(!id||!col||leadColumn(id)===col)return;moveLead(id,col)}
+function leadDrop(e){e.preventDefault();const col=e.currentTarget.getAttribute('data-col');const id=leadDragId;e.currentTarget.classList.remove('over');leadDragId=null;if(!id||!col||leadColumn(id)===col)return;const g=Array.isArray(leadBoard)?leadBoard.find(c=>c.id===id):null;if(g)moveGroup(g,col);else moveLead(id,col)}
 async function moveLead(id,status){
   const prev=leadStatus[id];leadStatus[id]=status;render(true);refreshBadges();
   try{
@@ -271,6 +317,23 @@ async function moveLead(id,status){
     if(prev)leadStatus[id]=prev;else delete leadStatus[id];
     render(true);refreshBadges();
     if(err.message!=='auth')toast('The lead could not be moved.');
+  }
+}
+async function moveGroup(g,status){
+  const reqs=(g.requests||[]).filter(r=>r&&r.callSid);
+  const prev=reqs.map(r=>({sid:r.callSid,status:r.status}));
+  g.status=status;reqs.forEach(r=>{r.status=status;leadStatus[r.callSid]=status});render(true);refreshBadges();
+  try{
+    for(const r of reqs){
+      const res=await api('/api/dashboard/leads/'+encodeURIComponent(r.callSid),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});
+      if(!res.ok)throw new Error('save');
+      const j=await res.json();if(j.status){r.status=j.status;leadStatus[r.callSid]=j.status}
+    }
+  }catch(err){
+    prev.forEach(p=>{const r=reqs.find(x=>x.callSid===p.sid);if(r)r.status=p.status;if(p.status)leadStatus[p.sid]=p.status;else delete leadStatus[p.sid]});
+    render(true);refreshBadges();
+    if(err.message!=='auth')toast('The lead could not be moved.');
+    load();
   }
 }
 function bindLeadDnD(){
@@ -337,6 +400,7 @@ async function deleteCall(encSid){
     if(Array.isArray(data?.calls))data.calls=data.calls.filter(c=>c.callSid!==sid);
     analysis=analysis.filter(a=>(a.CallSid||a.callSid)!==sid);
     delete leadStatus[sid];
+    if(Array.isArray(leadBoard)){leadBoard.forEach(c=>{if(Array.isArray(c.requests))c.requests=c.requests.filter(r=>r.callSid!==sid)});leadBoard=leadBoard.filter(c=>(c.requests||[]).length)}
     closeDrawer();
     toast('Call deleted');
     if(current==='calls')drawCalls();
@@ -390,7 +454,7 @@ function leadsPage(){
     ${kpi(2,{label:'In progress',ico:'phone',tone:'t-amber',value:n('contacted'),foot:'Contacted, not closed'})}
     ${kpi(3,{label:'Closed',ico:'check-c',tone:'t-teal',value:n('done'),foot:R.length?`<b>${Math.round(n('done')/R.length*100)}%</b> close rate`:'No leads yet'})}
   </div>
-  <div class="board rv" style="--i:4">${cols.map(([k,l,c])=>{const rows=R.filter(r=>r.status===k);return `<div class="col" data-col="${k}"><div class="colhead" style="--c:${c}"><i></i>${l}<span class="tag">${rows.length}</span></div>${rows.map(r=>`<div class="kc" data-lead="${esc(r.id)}" onclick="leadOpen(event,'${encodeURIComponent(r.id)}')"><div class="kt"><b>${esc(r.name)}</b><span class="tag">${nice(r.priority)}</span></div><p>${esc(r.reason||'')}</p><div class="meta"><span>${icon('phone')}${esc(r.phone||'—')}</span><span>${icon('clock')}${fDate(r.when)}</span></div></div>`).join('')||`<div class="empty">No cards in ${l.toLowerCase()}</div>`}</div>`}).join('')}</div>`}
+  <div class="board rv" style="--i:4">${cols.map(([k,l,c])=>{const rows=R.filter(r=>r.status===k);return `<div class="col" data-col="${k}"><div class="colhead" style="--c:${c}"><i></i>${l}<span class="tag">${rows.length}</span></div>${rows.map(leadCard).join('')||`<div class="empty">No cards in ${l.toLowerCase()}</div>`}</div>`}).join('')}</div>`}
 
 function isNeed(a){return a&&(a.NeedsHuman===true||a.NeedsHuman===1||a.NeedsHuman==='1')}
 

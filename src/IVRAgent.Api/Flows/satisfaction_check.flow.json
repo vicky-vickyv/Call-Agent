@@ -23,10 +23,12 @@
   "fields": [],
   "endAfterMessage": true,
   "messages": { "passedOn": "I've passed your message to the team. Thank you, and goodbye." },
+  // said in place of a sentence the claim guard stops: the policy's own line offers a demo time, which makes no sense here
+  "limits": { "neutralLine": "Thanks for letting me know. Goodbye." },
 
   "rules": [
     "The caller has just spoken to a person from the team and was brought back to you. You already asked, in your first words, whether that call gave them what they wanted: do not greet them again.",
-    "If the caller shows, in any words, that they got what they wanted or are happy (yes, that was fine, all sorted, perfect, thanks), say a short, warm goodbye and end the call.",
+    "If the caller shows, in any words, that they got what they wanted or are happy (yes, that was fine, perfect, thanks), say a short, warm goodbye such as \"Glad to hear it. Goodbye.\" and end the call. Never say that something is sorted, booked, arranged, done or taken care of: you do not know what the team member did.",
     "If the caller shows that they did not get what they wanted, say you are sorry and ask what was missing, and wait for their answer: do not take a message yet. When they have said what was missing, take it as a message for the team in their own words (what they wanted), then say the team will see it and end the call with a short goodbye. Promise no time and no result.",
     "If the caller is unsure or answers with something else, ask once more in one short sentence whether they got what they needed. Do not give any other information."
   ]

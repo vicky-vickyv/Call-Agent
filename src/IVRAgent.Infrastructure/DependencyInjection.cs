@@ -32,11 +32,13 @@ public static class DependencyInjection
         // A client's database is never mapped in C#: the flows read it through SqlDataAccess, by the connection name they give (ConnectionStrings:<name>).
 
         services.AddSingleton<IDataAccess, SqlDataAccess>();
+        services.AddSingleton<IMailSender, External.Mail.SmtpMailSender>();
         services.AddSingleton<IAppUserStore, AppUserStore>();
         services.AddSingleton<IDashboardHistoryReader, DashboardHistoryReader>();
         services.AddSingleton<IDashboardMeetingsReader, DashboardMeetingsReader>();
         services.AddSingleton<IDashboardJobsReader, DashboardJobsReader>();
         services.AddSingleton<IDashboardLeadsStore, DashboardLeadsStore>();
+        services.AddSingleton<ILeadCapture, LeadCapture>();
         services.AddSingleton<IDashboardHealthMonitor, DashboardHealthMonitor>();
         services.AddSingleton<IAuthService, AuthService>();
         services.AddSingleton<IDashboardService, DashboardService>();

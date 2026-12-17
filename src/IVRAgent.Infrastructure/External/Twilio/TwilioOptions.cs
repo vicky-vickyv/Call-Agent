@@ -45,9 +45,6 @@ public sealed class TwilioOptions
 
     public bool LinkCheckOnly => string.Equals(AnswerWith?.Trim(), "link-check", StringComparison.OrdinalIgnoreCase);
 
-    public bool WebPhoneConfigured =>
-        !string.IsNullOrWhiteSpace(ApiKeySid) && !string.IsNullOrWhiteSpace(ApiKeySecret) && !string.IsNullOrWhiteSpace(TwimlAppSid);
-
     // Names of the web-phone secrets that are not set
     public IReadOnlyList<string> WebPhoneMissing() =>
         new (string Name, string? Value)[]

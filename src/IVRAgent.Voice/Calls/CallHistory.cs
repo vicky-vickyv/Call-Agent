@@ -1,7 +1,8 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using IVRAgent.Application.Options;
 using IVRAgent.Application.Abstractions;
+using IVRAgent.Application.Dashboard;
 
 namespace IVRAgent.Voice.Calls;
 
@@ -83,7 +84,7 @@ public static class CallHistoryRow
             ["LookupMs"] = r.StepLog.Where(s => s.Step == "lookup").Sum(s => s.DurationMs),
             ["TtsChars"] = spokenChars,
             ["ListenSeconds"] = listenSeconds,
-            ["EstimatedCostUsd"] = Cost(rates, prompt, cached, completion, spokenChars, listenSeconds),
+            ["EstimatedCostUsd"] = Cost(rates, prompt, cached, completion, spokenChars, listenSeconds) is { } services ? services + TwilioCost(rates, r) : null,
         };
         // The model(s) the call's requests went to (Data/sql/10-call-models.sql adds the column; a database without it saves the row without this)
         if (requests.Select(s => s.Model).OfType<string>().Distinct().ToList() is { Count: > 0 } models)
@@ -108,8 +109,37 @@ public static class CallHistoryRow
                    + cached * rates.LlmCachedPerMillionTokens!.Value / 1_000_000m
                    + completion * rates.LlmOutputPerMillionTokens!.Value / 1_000_000m
                    + voiceChars * rates.VoicePerMillionChars!.Value / 1_000_000m
-                   + listenSeconds.Value / 60m * rates.ListenPerMinute!.Value;
+                   + listenSeconds.Value / 60m * (rates.ListenPerMinute!.Value + (rates.ListenKeytermsPerMinute ?? 0));
         return Math.Round(cost, 5);
+    }
+
+    // The characters of a reply the voice is paid for: none when its audio was kept from before; for a reply that was cut off (it has no result),
+    // the text that had been sent to the voice
+    public static int VoiceChars(bool fromCache, int? spoken, string sent) => fromCache ? 0 : spoken ?? sent.Length;
+
+    // What Twilio charges for the call, in dollars: each part is billed by the started minute, and a part with no rate set is not counted
+    public static decimal TwilioCost(CallRatesOptions? rates, CallRecord r) => TwilioParts(rates, r).Total;
+
+    // The parts of that estimate. Voice is what Twilio's own price for the call(s) replaces once it is known (the number, the browser leg of the dev phone, the leg to a person);
+    // the media stream and the recording are not in a call's price, so they stay estimates
+    public sealed record TwilioCostParts(decimal Number, decimal Browser, decimal Stream, decimal Recording, decimal Transfer)
+    {
+        public decimal Voice => Number + Browser + Transfer;
+        public decimal Total => Math.Round(Voice + Stream + Recording, 5);
+    }
+
+    public static TwilioCostParts TwilioParts(CallRatesOptions? rates, CallRecord r)
+    {
+        if (rates is null)
+            return new(0, 0, 0, 0, 0);
+        static decimal Minutes(double? seconds) => seconds is > 0 ? (decimal)Math.Ceiling(seconds.Value / 60) : 0;
+        var call = Minutes(r.TwilioDurationSeconds ?? r.DurationSeconds);
+        // a dev phone call has a browser leg; one that goes through our number pays for the number too
+        var number = r.WebPhone is null || r.WebPhone.Route == "number" ? rates.PhonePerMinute ?? 0 : 0;
+        var browser = r.WebPhone is null ? 0 : rates.DevPhonePerMinute ?? 0;
+        var recorded = r.WholeRecording is { Status: not (WholeCallRecording.Absent or WholeCallRecording.Failed) } whole ? Minutes(whole.Seconds ?? r.TwilioDurationSeconds ?? r.DurationSeconds) : 0;
+        return new(call * number, call * browser, Minutes(r.DurationSeconds) * (rates.MediaStreamPerMinute ?? 0), recorded * (rates.RecordingPerMinute ?? 0),
+            Minutes(r.Transfer?.Seconds) * (rates.TransferPerMinute ?? 0));
     }
 
     // The rows of dbo.CallTurn: one per reply of the agent, with what its steps add up to
@@ -235,6 +265,7 @@ public sealed class CallHistoryWriter
     private readonly ILogger _logger;
     private readonly RecordingStore? _recordings;
     private readonly PostCallJobs? _jobs;
+    private readonly ILeadCapture? _leads;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _scheduled = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _fromStartup = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _columns = new(StringComparer.OrdinalIgnoreCase);   // "table|column": whether it exists
@@ -243,9 +274,10 @@ public sealed class CallHistoryWriter
     private static readonly string[] LaterColumns = ["LlmModel", "Model"];
 
     // jobs: when the post-call jobs are on (Agent:PostCall), the call's first job is made together with its row
-    public CallHistoryWriter(CallStore calls, IDataAccess data, IOptions<AgentOptions> options, ILogger<CallHistoryWriter> logger, RecordingStore? recordings = null, PostCallJobs? jobs = null)
+    public CallHistoryWriter(CallStore calls, IDataAccess data, IOptions<AgentOptions> options, ILogger<CallHistoryWriter> logger, RecordingStore? recordings = null, PostCallJobs? jobs = null, ILeadCapture? leads = null)
     {
         _jobs = jobs;
+        _leads = leads;
         _calls = calls;
         _data = data;
         _agent = options.Value;
@@ -343,6 +375,8 @@ public sealed class CallHistoryWriter
                 kept = true;
                 return 0;
             }, ct);
+            if (kept && record.Collected?.RequestSubmitted == true)
+                await SyncLeadAsync(record.CallSid, ct);
             return kept;
         }
         // a call a restart cut off has no recording in its record, but the recording was finished at start-up (RecordingStore.Maintain): it is named
@@ -380,7 +414,24 @@ public sealed class CallHistoryWriter
             saved = true;
             return 0;
         }, ct);
+        if (saved && record.Collected?.RequestSubmitted == true)
+            await SyncLeadAsync(record.CallSid, ct);
         return saved;
+    }
+
+    // A saved request becomes a lead. A failure here does not take the call's row back.
+    private async Task SyncLeadAsync(string callSid, CancellationToken ct)
+    {
+        if (_leads is not { Enabled: true })
+            return;
+        try
+        {
+            await _leads.SyncCallAsync(callSid, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "CALLS [{Sid}] the lead was not updated", CallTrace.Tag(callSid));
+        }
     }
 
     // The call's row. With the post-call jobs on and in the same database, its first job is saved in the SAME transaction, so a call has both or neither. If that does not work

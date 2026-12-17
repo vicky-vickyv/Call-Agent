@@ -40,11 +40,15 @@ public sealed partial class ConversationBrain
     private async Task<TypedOutcome?> TryTypedAnswerAsync(BrainReply reply, CancellationToken ct)
     {
         BrainTools tools;
+        LookupState lookups;
+        FlowSession session;
         BrainTools.LookupPlan plan;
         LookupRequest request;
         FlowTypedAnswer config;
         lock (_gate)
         {
+            lookups = _lookups;
+            session = _active;
             if (_flow.TypedAnswer is not { } typed
                 || _flow.Queries.FirstOrDefault(q => q.Name.Equals(typed.Query, StringComparison.OrdinalIgnoreCase)) is not { Remember.Count: > 0 } verifying
                 || verifying.Remember.Keys.Any(k => _lookups.TryGet(k, out _)))   // already verified: keys typed now are not a passcode
@@ -63,30 +67,21 @@ public sealed partial class ConversationBrain
         var key = BrainTools.LookupKey(request);
         _logger.LogInformation("TOOL [{Tag}] the typed entry is checked by the system as lookup {Query} (no request to the model)", _tag, request.Query);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var (resultJson, logLine) = await TimedLookupAsync(tools.RunLookupAsync(plan, ct), reply, started);
+        var (resultJson, logLine) = await TimedLookupAsync(tools.RunLookupAsync(plan, ct), reply, started, plan);
         _logger.LogInformation("TOOL [{Tag}] {Log}", _tag, logLine);
         reply.Tools.Add(new ToolTrace("lookup", BrainTools.Json(new { query = request.Query, args = request.Args.Keys }), resultJson, logLine));
-        _lookups.AddFacts(NumberGuard.FactsIn(resultJson));
-        _lookups.AddWords(NameWatch.WordsIn(resultJson));
+        lookups.AddFacts(NumberGuard.FactsIn(resultJson));
+        lookups.AddWords(NameWatch.WordsIn(resultJson));
 
         var verified = JsonNode.Parse(resultJson) is JsonObject json && json["verified"]?.GetValue<bool>() == true;
         string? line = null;
-        bool lean;
         lock (_gate)
         {
-            lean = _flow.IsLean;
             if (verified)
                 line = RenderTyped(config.Say);
         }
         if (verified && line is null)
             _logger.LogWarning("BRAIN [{Tag}] the typedAnswer line could not be filled from what the verification found: the model answers instead", _tag);
-
-        // the lean mode: the model's request holds the call of the verifying query and its result, as if it had asked
-        if (lean)
-        {
-            var leanCall = new ToolCall("call_typed_1", request.Query, JsonSerializer.Serialize(request.Args));
-            return new TypedOutcome(line, [ChatMessage.AssistantCalling("", [leanCall]), ChatMessage.ToolResult(leanCall.Id, LeanVerified(resultJson))], key);
-        }
 
         // the model asks for nothing again: its request holds the lookup and its result as if it had asked
         var args = JsonSerializer.Serialize(new { lookup = new { query = request.Query, args = request.Args.Select(a => new { name = a.Key, value = a.Value }) }, say = "" });
@@ -159,20 +154,6 @@ public sealed partial class ConversationBrain
         return null;
     }
 
-    // The flow's next follow-up question when the reply so far does not end with one (and the caller is verified, nothing was saved, handed over or ended); else null
-    private string? FollowUpFor(string spokenSoFar, Turn turn)
-    {
-        lock (_gate)
-        {
-            if (_flow.FollowUp is not { Lines.Count: > 0 } followUp || EndRequested || turn.EndCall || turn.Submitted || turn.HandOffResult is not null
-                || turn.Refused.Count > 0 || turn.SubmitRefusal is not null || spokenSoFar.TrimEnd().EndsWith('?'))
-                return null;
-            if (!string.IsNullOrWhiteSpace(followUp.When) && !_lookups.TryGet(followUp.When, out _))
-                return null;
-            return followUp.Lines[_followUpsSaid++ % followUp.Lines.Count].Trim();
-        }
-    }
-
     // The menu as this caller hears it (FlowMenu.SayTo: the keys their number gives them); "" when the flow has no menu
     public string MenuSay()
     {
@@ -188,6 +169,8 @@ public sealed partial class ConversationBrain
         {
             if (_flow.Menu is not null)
                 return KeypadUse.Menu;
+            if (EnginePasscodeDone)
+                return KeypadUse.None;
             if (ExpectsTypedPasscode())
                 return KeypadUse.Passcode;
             if (!_memory.RequestSubmitted && PhoneField() is not null)
@@ -217,16 +200,65 @@ public sealed partial class ConversationBrain
 
     // The flow's typedAnswer can run now: the caller is not verified yet, the verification is not closed after too many wrong tries,
     // and it needs nothing the call does not know (a number that is not on file is never asked for a passcode). Under the brain's lock.
-    private bool ExpectsTypedPasscode()
+    private bool ExpectsTypedPasscode() => TypedAnswerStillOpen(out var verifying) && !LookupState.NeedsUnknown(_flow, verifying, _lookups.Known);
+
+    // A menu choice that was SAID: the model hands the caller over to a flow a key of the menu also leads to. When that flow answers nothing
+    // until a typed answer is checked, and collects no details the caller may just have said, the key's own line is the WHOLE reply: the same
+    // words as a press, and nothing left for the model to add (seen live: it asked its own question first, or never said what a number that is
+    // not on file can do). "menu" is the menu of the flow the call has just left. Null: the hand-off goes on as before.
+    private string? SpokenChoiceLine(FlowMenu? menu, string target)
     {
+        lock (_gate)
+        {
+            var option = menu?.Options.FirstOrDefault(o => string.Equals(o.Flow?.Trim(), target.Trim(), StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(o.Ask) && !string.IsNullOrWhiteSpace(o.Say));
+            return option is null || _memory.MissingRequired.Any() || !TypedAnswerStillOpen(out _) ? null : MenuLine(option);
+        }
+    }
+
+    // The flow's typedAnswer has yet to be passed: it exists, its result is not held, and it is not closed after too many wrong tries.
+    // Under the brain's lock.
+    private bool TypedAnswerStillOpen(out FlowQuery verifying)
+    {
+        verifying = null!;
         if (_flow.TypedAnswer is not { } typed
-            || _flow.Queries.FirstOrDefault(q => q.Name.Equals(typed.Query, StringComparison.OrdinalIgnoreCase)) is not { Remember.Count: > 0 } verifying)
+            || _flow.Queries.FirstOrDefault(q => q.Name.Equals(typed.Query, StringComparison.OrdinalIgnoreCase)) is not { Remember.Count: > 0 } query)
             return false;
-        if (verifying.Remember.Keys.Any(k => _lookups.TryGet(k, out _)))
-            return false;
-        if (_lookups.Misses(verifying.AttemptGroup ?? verifying.Name) >= verifying.MaxAttempts)
-            return false;
-        return !LookupState.NeedsUnknown(_flow, verifying, _lookups.Known);
+        verifying = query;
+        return !query.Remember.Keys.Any(k => _lookups.TryGet(k, out _)) && _lookups.Misses(query.AttemptGroup ?? query.Name) < query.MaxAttempts;
+    }
+
+    // These words SAY what the flow takes from the keypad only (typedAnswer "saidInstead"), while it waits for it: they hold as many digits as
+    // a passcode has (and fewer than a phone number).
+    public bool IsSaidSecret(string heard)
+    {
+        lock (_gate)
+        {
+            if (_flow.TypedAnswer is not { SaidInstead.Length: > 0 } || heard.Contains(KeypadText.Marker, StringComparison.Ordinal) || EnginePasscodeDone
+                || !ExpectsTypedPasscode())
+                return false;
+            var digits = SpokenNumbers.ToDigits(heard).Count(char.IsAsciiDigit);
+            return digits >= _options.PasscodeLength && digits < 10;
+        }
+    }
+
+    // The line to say when the caller's latest turn said it: the words are replaced in the conversation, so the model never reads them.
+    // Checked again here: the number may only have been recognised after the turn was added. Null: nothing of the kind.
+    private string? SaidInsteadLine()
+    {
+        lock (_gate)
+        {
+            if (_flow.TypedAnswer?.SaidInstead is not { Length: > 0 } line || !ExpectsTypedPasscode() || _history.Count == 0 || _history[^1] is not { Role: "user" } latest)
+                return null;
+            if (latest.Content?.Contains(KeypadText.SaidAloud, StringComparison.Ordinal) != true)
+            {
+                if (!IsSaidSecret(latest.Content ?? ""))
+                    return null;
+                _history[^1] = ChatMessage.User(KeypadText.SaidAloud);
+            }
+            _logger.LogInformation("BRAIN [{Tag}] the caller said what is taken from the keypad only: they are asked to type it (no request to the model)", _tag);
+            return line;
+        }
     }
 
     // The line of a menu key: the flow's own for a caller the number told us about ("sayKnown", filled from what the call knows), else "say"
@@ -234,12 +266,15 @@ public sealed partial class ConversationBrain
     {
         lock (_gate)
         {
+            // the key belongs to the menu that was pressed, not to the flow it leads to: the application reads what THIS option names (never a model)
+            var named = (option.SayKnown is { Length: > 0 } text ? TextTemplate.Columns(text) : []).Append(option.KnownBy?.Trim() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var call = _identity.Values(named);
             var knownHere = string.IsNullOrWhiteSpace(option.KnownBy)
-                ? _lookups.Known.Count > 0
-                : _lookups.Known.TryGetValue(option.KnownBy.Trim(), out var by) && !string.IsNullOrWhiteSpace(by);
+                ? _identity.AnyKnown
+                : call.TryGetValue(option.KnownBy.Trim(), out var by) && !string.IsNullOrWhiteSpace(by);
             if (!string.IsNullOrWhiteSpace(option.SayKnown) && knownHere)
             {
-                var known = _lookups.Known.ToDictionary(k => k.Key, k => (string?)k.Value, StringComparer.OrdinalIgnoreCase);
+                var known = call.ToDictionary(k => k.Key, k => (string?)k.Value, StringComparer.OrdinalIgnoreCase);
                 var line = TextTemplate.Render(option.SayKnown, known);
                 if (line.Length > 0 && !TextTemplate.RequiredColumns(option.SayKnown).Any(c => !known.ContainsKey(c)))
                     return line;

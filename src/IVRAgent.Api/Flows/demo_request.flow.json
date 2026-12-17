@@ -56,23 +56,27 @@
   ],
 
   "fields": [
-    { "name": "name",           "label": "full name",       "required": true, "kind": "text",  "describe": "the caller's full name",
+    { "name": "name",           "label": "full name",       "required": true, "kind": "text",  "describe": "the caller's full name", "readBackChanged": "So your name is {name}.",
       "prefill": "{known_first_name}[ {known_last_name}]",
       "hint": "Could I start with your full name please?" },
-    { "name": "company",        "label": "company",         "required": true, "kind": "text",  "describe": "the name of the company or organisation they are calling from, as they say it. An answer that is not a company name (a day or a time, a sentence about the meeting such as 'we can schedule that on Thursday', yes or no, or keys pressed on the keypad) is never the company: do not save it as one, take what it is for (a day or a time goes to check_slot) and ask for the company again",
+    { "name": "company",        "label": "company",         "required": true, "kind": "text", "readBackChanged": "So the company is {company}.",  "describe": "the name of the company or organisation they are calling from, as they say it. An answer that is not a company name (a day or a time, a sentence about the meeting such as 'we can schedule that on Thursday', yes or no, or keys pressed on the keypad) is never the company: do not save it as one, take what it is for (a day or a time goes to check_slot) and ask for the company again",
       "hint": "And what company are you calling from?" },
-    { "name": "phone",          "label": "callback number", "required": true, "kind": "phone", "describe": "the best number to reach them on, TYPED on the keypad: the application saves it, never ask for it by voice. When they want another number than the one known, ask them to type it on the keypad and press the pound key",
+    { "name": "phone",          "label": "callback number", "required": true, "kind": "phone", "readBackChanged": "So we'll call you on {phone}.", "describe": "the best number to reach them on, TYPED on the keypad: the application saves it, never ask for it by voice. When they want another number than the one known, ask them to type it on the keypad and press the pound key",
       "prefill": "{callerNumber}",
       "hint": "Please type the best phone number to reach you on, on your keypad, then press the pound key." },
-    { "name": "when",           "label": "meeting time",    "required": true, "kind": "text",  "slot": true, "describe": "the day and time of the demo: set by the application when it accepts a day and a time (the lookup check_slot), never by you",
+    { "name": "when",           "label": "meeting time",    "required": true, "kind": "text",  "slot": true, "readBackChanged": "So that's now {when}.", "describe": "the day and time of the demo: set by the application when it accepts a day and a time (the lookup check_slot), never by you",
       "hint": "Which day, and what time suits you?" }
   ],
+
+  // said while the calendar is asked for a time
+  "messages": { "checking": "Let me check that for you. | I'll check that for you. | One moment, let me check." },
 
   "completion": {
     "kind": "demo_request",
     "label": "demo request",
     "confirmBefore": true,
-    "readBack": "So that's {name} from {company}, for {when}, and we'll call you on {phone}.",
+    "readBack": "So that's {name} from {company}, for {when}, and we'll call you on {phone}, unless you'd like another number.",
+    "readBackClose": "Shall I book it?",
     "say": "Tell {name} that their demo request is in and that someone from the team will confirm the time with them very soon.",
     "closing": "Thanks, {name}. Your demo request is in, and someone from the team will confirm the time with you very soon. Goodbye.",
     "closingScheduled": "Thanks, {name}. Your demo is scheduled for {when}. Goodbye.",
@@ -103,12 +107,13 @@
   "rules": [
     "Keep names exactly as the caller says them: never correct their spelling.",
     "Once the caller has told you their name themselves, use their first name now and then, as a person would (\"Thanks, Mark.\", \"Great, Mark, and which company are you with?\"), at most once every few replies and never in two replies in a row. A name the call already knew from the number is not one they told you: never say it before the read-back.",
-    "The caller may give several details in one sentence: take them all, and do not ask for them again.",
+    "The caller may give several details in one sentence: take them all, and do not ask for them again. A day or a time said together with the name or the company ALWAYS goes to check_slot in that same reply: never save it yourself, never say you will check it later.",
+    "A caller who says again that they want a demo, or that they already told you, is in the same request: NEVER ask again for a detail the call state lists under Known. Say what is still needed; when nothing is, ask only whether to book it.",
     "The TIME of the demo is never saved by you: when the caller gives a day and a time, ask for the lookup check_slot, and say what its answer says. Any day and any time is fine: only a time that has passed or is already taken is refused, then offer the nearest free times it gives and let the caller choose; do not suggest times of your own and do not say a day or an hour is not allowed.",
     "MORNING OR NIGHT: the speech recognition often writes AM as PM. When the caller's time is at night (from nine PM to five AM, for example 'eleven PM'), do not call check_slot yet: ask once, in a short question, whether they mean that hour in the morning or at night ('Eleven in the morning, or eleven at night?'), then call check_slot with the hour they confirm. When they have said 'morning', 'afternoon' or 'evening' with the hour, take it as they said it and do not ask.",
     "If the caller says they do not want a demo any more, do not take a message and do not promise anyone will get back to them: say that is fine and ask if there is anything else you can help with.",
     "The team can only reach the caller at a definite time, so the time must be exact. If the caller gives only a part of the day ('this evening', 'in the morning'), no time at all ('whenever', 'as soon as possible', 'I do not know') or only a day, never take it as the time and never pick one for them: ask for check_slot with no time (the day if they named one, and the part of the day: morning, afternoon, evening or any), and offer the free times it gives, in a short question like 'I have <time>, <time> or <time>: which suits you?'. Only when they say any of them is fine or that they cannot choose, offer the first one and ask if it is all right; a hello, a hmm or silence chooses nothing: ask again which one suits them.",
     "You were handed this caller from the front desk: do not greet them again, go straight to the first detail you still need.",
-    "Ask only for what the call state lists under Still needed, one at a time in that order. Details the call already knows (the number on file, the number that called) are in the call state: do not ask for them. They are read back with the rest before the request is saved, and the caller may correct them."
+    "Ask only for what the call state lists under Still needed, one at a time in that order. Details the call already knows (the number on file, the number that called) are in the call state: do not ask for them. They are read back with the rest before the request is saved, and the caller may correct them: the read-back offers another number, and a caller who wants one is asked to type it on the keypad and press the pound key."
   ]
 }

@@ -99,6 +99,11 @@ public sealed record CallContext(string Tag, string CallSid, string? CallerNumbe
     // The realms whose recognising queries run (Agent:RecognizeNumberFrom); empty: all of them
     public IReadOnlyList<string> RecognizeFrom { get; init; } = [];
 
+    // A recognising query that fails or does not answer in this time is tried again, this many times in all (Agent:RecognitionTries, Agent:RecognitionTryMs).
+    // An answer with no row is an answer: it is not asked again.
+    public int RecognitionTries { get; init; } = 3;
+    public int RecognitionTryMs { get; init; } = 1000;
+
     public bool Recognises(string? realm) =>
         RecognizeFrom.Count == 0 || string.IsNullOrWhiteSpace(realm) || RecognizeFrom.Contains(realm.Trim(), StringComparer.OrdinalIgnoreCase);
 

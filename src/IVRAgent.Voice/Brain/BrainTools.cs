@@ -274,6 +274,9 @@ public sealed partial class BrainTools
 
     public bool ReadBackIsDue => _memory.ReadBackDue && _memory.CheckReadBack() is null;
 
+    // The caller said a clear yes to the read-back, as the details are now (CallMemory.YesHeard)
+    public bool CallerSaidYes => _memory.YesHeard;
+
     // The model ends the call while the request has every detail but was never sent (seen live: "Nothing." to "what should I pass on?", and the call ended with the
     // demo time, the name and the company known, and nothing saved): once in a call the details are read back instead, so the caller can still say yes. True: held.
     public bool HoldEndForUnsentRequest()
@@ -294,23 +297,43 @@ public sealed partial class BrainTools
     {
         if (!ReadBackIsDue)
             return null;
+        // after a change the caller hears only what changed, in a flow that has the words for it ("readBackChanged" of each changed field); seen on every demo call that changed a number
+        // or a time: all the details were read out twice. Everything again when nothing differs, when more than two details do, or when the caller did not hear the last read-back
+        _changesOnly = _memory.ChangedSinceReadBack() is { Count: > 0 and <= 2 } changed && changed.All(name => !string.IsNullOrWhiteSpace(_memory.Field(name)!.ReadBackChanged)) ? changed : null;
         _memory.MarkReadBack();
         _readBacks++;
+        _readBackSaidTurn = _memory.Turn;
         return _memory.Summary();
     }
 
+    // A reply was stopped while it was being heard: a read-back said in it (or just before the caller's turn that stopped it) does not count as heard
+    public void ReadBackCutOff()
+    {
+        if (_readBacks > 0 && _memory.Turn - _readBackSaidTurn <= 1)
+            _memory.ReadBackNotHeard();
+    }
+
     private int _readBacks;
+    private int _readBackSaidTurn;
+    private IReadOnlyList<string>? _changesOnly;
 
     // The words the application itself says (the flow's own, or plain defaults). They are screened like everything spoken.
     public string ReadBackSpeech(string summary)
     {
         var policy = Policy.Policy.Current;
-        var lead = !string.IsNullOrWhiteSpace(_flow.Completion.ReadBackLead)
+        var changes = _changesOnly;
+        _changesOnly = null;
+        if (changes is not null)
+        {
+            var spoken = _memory.SpokenValues();
+            summary = string.Join(" ", changes.Select(name => FlowText.Fill(_memory.Field(name)!.ReadBackChanged!, spoken)));
+        }
+        var lead = changes is not null ? "" : !string.IsNullOrWhiteSpace(_flow.Completion.ReadBackLead)
             ? FlowText.Fill(_flow.Completion.ReadBackLead, _memory.Known)
             : _readBacks <= 1 && !string.IsNullOrWhiteSpace(_flow.Completion.ReadBack) ? ""   // the flow's sentence says it ("So that's ...")
             : policy.Text(_readBacks > 1 ? "readBackAgain" : "readBackFirst");
         var close = !string.IsNullOrWhiteSpace(_flow.Completion.ReadBackClose) ? FlowText.Fill(_flow.Completion.ReadBackClose, _memory.Known) : policy.Text("readBackClose");
-        return $"{lead} {summary} {close}".Trim();
+        return $"{TakeSlotFreeLine()} {lead} {summary} {close}".Replace("  ", " ").Trim();
     }
 
     public string ClosingSpeech()
@@ -548,10 +571,11 @@ public sealed partial class BrainTools
 
     public bool MessageAlreadyTaken(string text) => _messagesTaken.Contains(Plain(text));
 
-    public ToolOutcome TakeMessageText(string text)
+    // askedFor: the application itself offered to take it (the new main menu), whatever the flow file says
+    public ToolOutcome TakeMessageText(string text, bool askedFor = false)
     {
         var message = text.Trim();
-        if (!_flow.TakesMessages)   // the tool is not offered to such a flow: a call of it anyway is refused
+        if (!_flow.TakesMessages && !askedFor)   // the tool is not offered to such a flow: a call of it anyway is refused
             return new(Json(new { saved = false, error = "this assistant takes no messages: say what you can help with instead" }), "take_message refused: the flow takes no message", true, false, "the flow takes no message");
         if (message.Length == 0)
             return new(Json(new { saved = false, error = "the message was empty" }), "take_message refused: empty", true, false, "the message was empty");

@@ -51,6 +51,7 @@ public sealed partial class CallSession
             if (keep is not null && _speechCache!.TryGet(_aura.Voice, keep, out var cached))
             {
                 reply.SentText = keep.Trim();
+                reply.FromCache = true;
                 await SendAudioAsync(reply, cached);
                 reply.Cts.Token.ThrowIfCancellationRequested();
                 reply.Result = new SpeakResult(0, 0, 0, keep.Length, cached.Length, 0);
@@ -107,6 +108,7 @@ public sealed partial class CallSession
         var text = (reply.FixedText ?? reply.SentText).Trim();
         if (text.Length == 0)
             return;
+        _brain.ReplyCutOff();
         _logger.LogInformation("CALL [{Tag}] reply #{Gen} ({Kind}) was cut off: {Why}", _tag, reply.Gen, reply.Kind, why);
         _trace.Say(SpokenAt(reply), "agent", text, $"cut off: {why}; this is what was sent to the voice, not all of it was heard", reply.Gen);
     }
@@ -225,7 +227,7 @@ public sealed partial class CallSession
             case ReplyKind.Menu:
                 _brain.AddAgentLine(reply.FixedText!);
                 _logger.LogInformation("KEYPAD [{Tag}] menu line spoken: \"{Text}\"", _tag, reply.FixedText);
-                _trace.Say(SpokenAt(reply), "agent", reply.FixedText!, "keypad menu", reply.Gen);
+                _trace.Say(SpokenAt(reply), "agent", reply.FixedText!, reply.Trigger == "silence" ? "asked whether the caller is there" : "keypad menu", reply.Gen);
                 break;
         }
 
@@ -260,7 +262,7 @@ public sealed partial class CallSession
             StartedAtMs = reply.EotAt, SttConfidence = reply.Confidence is { } c ? Math.Round(c, 2) : null, CallerChars = reply.CallerChars, Interrupted = reply.Interrupted,
             Rounds = brain?.Rounds ?? 0, ToolCalls = brain?.Tools.Count ?? 0, Lookups = brain?.Tools.Count(t => t.Name == "lookup") ?? 0, Guarded = brain?.Guarded.Count ?? 0,
             FirstTextMs = Since(reply.FirstTokenAt), FirstSentenceMs = Since(reply.FirstSentenceAt), FirstAudioMs = Since(reply.FirstAudioSentAt),
-            SpokenChars = result?.Chars ?? 0, SpeechSeconds = result is null ? 0 : Math.Round(AudioFormat.Phone.SecondsOf(result.AudioBytes), 1),
+            SpokenChars = CallHistoryRow.VoiceChars(reply.FromCache, result?.Chars, reply.SentText), SpeechSeconds = result is null ? 0 : Math.Round(AudioFormat.Phone.SecondsOf(result.AudioBytes), 1),
             Failure = error is null ? null : (error.Message.Length <= 300 ? error.Message : error.Message[..300]),
         }, steps);
         _loggedTurns.Add(reply.Gen);
@@ -390,16 +392,30 @@ public sealed partial class CallSession
         }
 
         var busy = _reply is { Done: false } || Now < Volatile.Read(ref _playbackEndsAt) + _options.EchoTailMs;
-        if (!busy && Now - _lastActivityAt > _options.IdleHangupMs)
-            SayGoodbye($"the caller was silent for {(Now - _lastActivityAt) / 1000} s");
+        if (busy)
+            return;
+        var quiet = Now - _lastActivityAt;
+        if (_options.StillThereMs > 0 && quiet > _options.StillThereMs)
+        {
+            if (_stillThereAsks >= 2)
+            {
+                SayGoodbye($"the caller was silent for {quiet / 1000} s after being asked twice", _options.SilentGoodbyeLine);
+                return;
+            }
+            _lastActivityAt = Now;
+            _logger.LogInformation("CALL [{Tag}] the caller has been quiet for {Seconds} s: asking whether they are there", _tag, quiet / 1000);
+            StartReply(ReplyKind.Menu, _stillThereAsks++ == 0 ? _options.StillThereLine : _options.StillThereAgainLine, trigger: "silence");
+        }
+        else if (quiet > _options.IdleHangupMs)
+            SayGoodbye($"the caller was silent for {quiet / 1000} s");
     }
 
-    private void SayGoodbye(string reason)
+    private void SayGoodbye(string reason, string? line = null)
     {
         _goodbyeStarted = true;
         _logger.LogInformation("CALL [{Tag}] saying goodbye: {Reason}", _tag, reason);
         if (_reply is { Done: false })      // a finished reply's token source is already disposed
             _reply.Cts.Cancel();
-        StartReply(ReplyKind.Goodbye, _brain.Goodbye, reason);
+        StartReply(ReplyKind.Goodbye, line ?? _brain.Goodbye, reason);
     }
 }

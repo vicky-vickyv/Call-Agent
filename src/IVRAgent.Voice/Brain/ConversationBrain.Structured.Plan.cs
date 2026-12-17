@@ -28,11 +28,23 @@ public sealed partial class ConversationBrain
         // hand off at once is confused: the submit wins and the hand-off is not made.
         if (turn.HandOffTarget is { } target && !turn.SubmitRequested)
         {
+            FlowMenu? menu;
+            lock (_gate)
+                menu = _flow.Menu;   // of the flow being left
             var handOff = HandOff(target);
             _logger.LogInformation("TOOL [{Tag}] {Log}", _tag, handOff.LogLine);
             reply.Tools.Add(new ToolTrace("hand_off", BrainTools.Json(new { to = target }), handOff.ResultJson, handOff.LogLine));
             turn.HandOffResult = JsonNode.Parse(handOff.ResultJson);
             turn.SuppressSay = true;   // the other flow speaks next (in the second request)
+
+            // a menu choice that was said, into a flow that waits behind its typed answer: the key's own line, and no second request
+            if (handOff.Ok && SpokenChoiceLine(menu, target) is { } choice)
+            {
+                _logger.LogInformation("BRAIN [{Tag}] the menu choice was said: the key's own line is the reply (no second request)", _tag);
+                system.AddRange(SentencesOf(choice));
+                turn.HandOffComplete = true;
+                return system;
+            }
 
             // The flow's own hand-off line is said NOW, by the system, while the second request is already on its way: the caller
             // hears the answer as soon as the hand-off is known instead of after a whole second round (about 1.5 s).
@@ -70,9 +82,13 @@ public sealed partial class ConversationBrain
         if (turn.SubmitRequested && collects)
         {
             ToolOutcome outcome;
+            bool yes;
             lock (_gate)
-                outcome = _tools.SubmitRequest(callerConfirmed: true);
-            Trace(reply, "submit_request", """{"caller_confirmed":true}""", outcome);
+            {
+                yes = _tools.CallerSaidYes;   // the caller's own words, not the model's say-so (CallMemory.NoteCallerWords)
+                outcome = _tools.SubmitRequest(callerConfirmed: yes);
+            }
+            Trace(reply, "submit_request", yes ? """{"caller_confirmed":true}""" : """{"caller_confirmed":false}""", outcome);
             turn.Submitted = outcome.Ok;
             bool readBackFixesIt;
             lock (_gate)
@@ -180,6 +196,14 @@ public sealed partial class ConversationBrain
                     turn.SuppressSay = true;
                 }
             }
+        }
+
+        // a refused request is never followed straight by the end of the call: the caller first hears what happened (8 Dec 2026: "I can't submit that again", then
+        // the line went dead although the demo was booked)
+        if (turn.EndCall && turn.SubmitRefusal is not null)
+        {
+            turn.EndCall = false;
+            _logger.LogInformation("TOOL [{Tag}] end_call held: a request was refused in this reply, so the caller hears what happened first", _tag);
         }
 
         if (turn.EndCall)

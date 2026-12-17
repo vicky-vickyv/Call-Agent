@@ -1,0 +1,78 @@
+// What a verified caller can report on the phone: a new issue on a project (key 1) and a problem with an app (key 5, mailed to the support team). To change the questions or the columns, edit this file and restart the app.
+//
+//   realms    which client database, which flow creates project issues, the name of the app, who is calling ("reporter": name and email; @id is the caller),
+//             the call value that holds the caller's id there ("knownBy") and the words that name the app on key 5 ("said"). "prefix" is written before the reference number in mails ("ABC-1001").
+//   project   only for a realm where an issue can be CREATED in the client's database, the way the app's own "add issue" screen does it:
+//             connection   the write connection (ConnectionStrings:<name>), a login that may only INSERT into the table. Not set: no issue is created.
+//             allowed      returns a row only for a user who may add one (the app's own rule)
+//             words        said by a caller who means an issue on a project and not one with the app
+//             topics       words that make "show me ..." a question about the data, answered while the issue waits
+//             steps        the questions asked after the project and the description; "list" gives the choices (@project), "column" is where the pick goes
+//             columns      which column takes which value; "fixed" columns are always written as given
+//             none         said when a project has nothing to pick from ({project} is its name)
+//             find         reads the new issue's number back (@project, @user, @description)
+//   keyterms  words and short phrases a caller says when describing a problem; the speech recogniser listens for them on the app support key (at most 40)
+// Every query is one read-only SELECT. A query may be written as a list of lines.
+{
+  "keyterms": [
+    "login", "log in", "sign in", "crash", "crashes", "crashing", "freezes", "freezing", "blank screen", "blank page", "error message",
+    "not loading", "not opening", "won't open", "slow", "dashboard", "report", "reports", "export", "upload", "password", "ProjectsApp", "Sales",
+    "QuotesApp", "support team", "high", "medium", "low"
+  ],
+  "realms": {
+    "Projects": {
+      "flow": "tracking_desk",
+      "app": "ProjectsApp",
+      "prefix": "PRJ",
+      "knownBy": "known_user_id",
+      "said": "projects? ?app|projects?",
+      "reporter": "SELECT TOP (1) u.UserName AS name, m.Email AS email FROM dbo.aspnet_Users u LEFT JOIN dbo.aspnet_Membership m ON m.UserId = u.UserId WHERE u.UserId = @id",
+      "project": {
+        "connection": "ProjectsIssues",
+        "table": "dbo.tblDeficiency",
+        "words": "projects?|sites?|equipment",
+        "topics": "open|status|newest|latest|issues?|tests?|equipment|assets?|about",
+        "allowed": [
+          "SELECT TOP (1) 1 AS ok FROM dbo.aspnet_UsersInRoles ur JOIN dbo.aspnet_Roles r ON r.RoleId = ur.RoleId",
+          "WHERE ur.UserId = @id AND r.RoleName IN ('Administrator', 'Project Administrator')"
+        ],
+        "steps": [
+          {
+            "column": "Source",
+            "ask": "Which company is the source of the issue?",
+            "readBack": "source",
+            "none": "no company is set up on {project} yet, and an issue needs one",
+            "list": [
+              "SELECT c.lUserGroupID AS id, c.sUserGroup AS name FROM dbo.tblProjectUserGroups g",
+              "JOIN dbo.tblUserCompanies c ON c.lUserGroupID = g.lUserGroupID WHERE g.lProjectID = @project ORDER BY c.sUserGroup"
+            ]
+          },
+          {
+            "column": "lAssignedTo",
+            "ask": "Which company should it be assigned to?",
+            "readBack": "assigned to",
+            "none": "no company is set up on {project} yet, and an issue needs one",
+            "list": [
+              "SELECT c.lUserGroupID AS id, c.sUserGroup AS name FROM dbo.tblProjectUserGroups g",
+              "JOIN dbo.tblUserCompanies c ON c.lUserGroupID = g.lUserGroupID WHERE g.lProjectID = @project ORDER BY c.sUserGroup"
+            ]
+          }
+        ],
+        "columns": { "project": "lProjectID", "description": "DeficiencyDescription", "user": "EnteredByID", "safety": "bSafety" },
+        "fixed": { "DeficiencyStatusID": 1000, "bWTC": 0 },
+        "find": [
+          "SELECT TOP (1) lDeficiencyID AS id FROM dbo.tblDeficiency",
+          "WHERE lProjectID = @project AND EnteredByID = @user AND DeficiencyDescription = @description ORDER BY lDeficiencyID DESC"
+        ]
+      }
+    },
+    "Sales": {
+      "flow": "quotes_desk",
+      "app": "QuotesApp",
+      "prefix": "QTE",
+      "knownBy": "known_sales_user_id",
+      "said": "quotes? ?app|sales|quotes?",
+      "reporter": "SELECT TOP (1) FirstName AS name, Email AS email FROM dbo.Users WHERE Net_UserID = @id AND IsActive = 1"
+    }
+  }
+}

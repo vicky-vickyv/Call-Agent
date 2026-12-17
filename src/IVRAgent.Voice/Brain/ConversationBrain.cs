@@ -32,6 +32,10 @@ public sealed class BrainReply
     public int Rounds { get; internal set; }
     public List<ToolTrace> Tools { get; } = [];
 
+    // this reply's own trace, and the model streamer that writes into it: a reply that is still running never writes into the next one's
+    internal TurnTrace? Tracing { get; set; }
+    internal IChatStreamer? Chat { get; set; }
+
     // Sentences GPT wrote that claimed or promised a booking and were replaced
     public List<string> Guarded { get; } = [];
 
@@ -74,36 +78,47 @@ public sealed partial class ConversationBrain : IHandoffTarget
 {
     private readonly object _gate = new();
     private readonly IChatStreamer _chat;
+    private (string Call, int Turn, int Attempt)? _lastWritten;   // the latest trace written: what the caller later heard of it is added to it (TurnTrace.WriteDelivery)
+    private TurnTrace? _turnTrace;   // the latest reply's trace (Agent:TraceFolder), until it is written
+    private int _replies;
     private readonly ISubmissionStore _submissions;
     private readonly IDataAccess? _data;
     private readonly CallContext? _context;
     private string? _callerName;   // the recognised caller's name for the dashboard (the flow's persona.callerName), once the recognition has run
-    private int _followUpsSaid;   // the flow's follow-up questions added so far in this call (they take turns)
     private readonly Queue<string> _checkingLines = new();   // the lines still to be said before lookups (see CheckingLine)
     private string? _checkingText, _lastCheckingLine;
     private int _checkingRest;   // replies with a lookup that still go without a line (Agent:CheckingRest)
     private bool _checkingSaidInCall;   // "let me check that" has been said in this call (see Agent:CheckingOncePerCall)
-    private readonly LookupState _lookups = new();   // what this call's lookups verified and remembered (survives a hand-off)
+    // Each flow of the call has its own conversation, lookups, details, tools and guard (FlowSession); the names below are those of the flow the call is in NOW
+    private readonly CallIdentity _identity = new();
+    private readonly Dictionary<string, FlowSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
+    private FlowSession _active;
+    private int _menuSwitches;   // the flow was changed from outside a reply (a menu key): a reply still running belongs to the flow that was left
+    private LookupState _lookups => _active.Lookups;
+    private List<ChatMessage> _history => _active.History;
+    private Flow _flow => _active.Flow;
+    private CallMemory _memory => _active.Memory;
+    private BrainTools _tools => _active.Tools;
+    private ClaimGuard _guard => _active.Guard;
 
     // Words from the call's own data that the speech recogniser should listen for (a flow query's "keyterms"): all of them, each time one is added
     public event Action<IReadOnlyList<string>> KeytermsLearned
     {
-        add => _lookups.KeytermsChanged += value;
-        remove => _lookups.KeytermsChanged -= value;
+        add => _identity.KeytermsChanged += value;
+        remove => _identity.KeytermsChanged -= value;
     }
     private readonly IFlowLookup _flows;
     private readonly AgentOptions _options;
     private readonly string _tag;
     private readonly string _callSid;
     private readonly ILogger _logger;
-    private readonly List<ChatMessage> _history = [];
-    private Flow _flow;
-    private CallMemory _memory;
-    private BrainTools _tools;
     private readonly IMeetingScheduler? _scheduler;   // the calendar of the call (null: no calendar: a time is only the caller's words)
-    private ClaimGuard _guard;
     private int _handoffs;
     private Task _recognition = Task.CompletedTask;   // the lookups that recognise the caller by the call's number, started with the call
+
+    // the mail service for reports a verified caller asks for. Null: no report is offered
+    public Reports.ReportMail? ReportMail { get; init; }
+    public Issues.IssueDesk? IssueDesk { get; init; }
 
     // data / context: the database the flow's lookups and database save run on, and what the call knows (the numbers). Optional.
     public ConversationBrain(IChatStreamer chat, ISubmissionStore submissions, IFlowLookup flows, AgentOptions options, Flow flow,
@@ -119,28 +134,61 @@ public sealed partial class ConversationBrain : IHandoffTarget
         _tag = tag;
         _callSid = callSid;
         _logger = logger;
-        _flow = flow;
-        (_memory, _tools, _guard) = Assemble(flow, carriedTurn: 0);
+        _active = _sessions[flow.Agent] = new FlowSession(_identity);
+        Assemble(_active, flow, carriedTurn: 0);
     }
 
-    private (CallMemory, BrainTools, ClaimGuard) Assemble(Flow flow, int carriedTurn)
+    // The flow's own details, tools and guard in its session; the tools read only that session's words and lookups
+    private void Assemble(FlowSession session, Flow flow, int carriedTurn)
     {
         var memory = new CallMemory(flow.Fields, flow.Completion.ConfirmBefore) { Turn = carriedTurn, ReadBackText = flow.Completion.ReadBack };
         FlowSave? messageSave = _options.MessageSave is { Table.Length: > 0 } m
             ? new FlowSave { Connection = m.Connection, Table = m.Table, Columns = m.Columns }
             : null;
-        return (memory, new BrainTools(flow, memory, _submissions, _callSid, this, CallerWords, ReplyModes.IsTools(_options.ReplyMode) ? null : LatestCallerWords, _data, _context, _lookups, _scheduler, messageSave), new ClaimGuard(flow.Limits));
+        session.Flow = flow;
+        session.Lookups.Scope = FlowIdentity.NamesUsedBy(flow, _options.MessageSave?.Columns.Values);
+        session.Memory = memory;
+        session.Tools = new BrainTools(flow, memory, _submissions, _callSid, this, session.CallerWords, session.LatestCallerWords, _data, _context, session.Lookups, _scheduler, messageSave);
+        session.Guard = new ClaimGuard(flow.Limits);
     }
 
-    // What the caller said in their last two turns: a detail saved now must come from these words (read under the
-    // brain's lock, which the tools run under)
-    private string LatestCallerWords() => _history.LastOrDefault(m => m.Role == "user")?.Content ?? "";
+    private string LatestCallerWords() => _active.LatestCallerWords();
 
-    private string CallerWords() =>
-        string.Join(" ", _history.Where(m => m.Role == "user").TakeLast(2).Select(m => m.Content));
+    // A reply that was started before a menu key moved the call to another flow: nothing more of it is asked, said or kept
+    private bool LeftByMenu(int switchesAtStart) => Volatile.Read(ref _menuSwitches) != switchesAtStart;
+
+    // The call is over: every flow's conversation, lookups, verification and details are dropped, with what the call knew about the caller
+    public void DiscardFlows()
+    {
+        lock (_gate)
+        {
+            var flow = _flow;
+            if (_turnTrace is { } unfinished)
+            {
+                _turnTrace = null;
+                Finish(unfinished, "replaced", "");
+            }
+            foreach (var session in _sessions.Values)
+            {
+                session.History.Clear();
+                session.Lookups.Clear();
+            }
+            _sessions.Clear();
+            _identity.Clear();
+            _frontDesk = null;
+            _key1 = null;
+            _key2 = null;
+            _callBack = null;
+            _feedback = null;
+            _key4 = null;
+            _callerName = null;
+            _active = _sessions[flow.Agent] = new FlowSession(_identity);
+            Assemble(_active, flow, carriedTurn: 0);
+        }
+    }
 
     // GPT asked to end the call: the session hangs up once the reply has been spoken
-    public bool EndRequested { get { lock (_gate) return _tools.EndRequested; } }
+    public bool EndRequested { get { lock (_gate) return _tools.EndRequested || ActiveEngine?.Ended == true || UsesNewMenu && _frontDesk?.Ended == true; } }
 
     // What the current flow makes the agent say without asking GPT (each falls back to the Agent settings)
     public string Greeting { get { lock (_gate) return _flow.Persona.Greeting ?? _options.Greeting ?? Policy.Policy.Current.Text("greeting"); } }
@@ -184,8 +232,8 @@ public sealed partial class ConversationBrain : IHandoffTarget
     public BrainState State()
     {
         lock (_gate)
-            return new BrainState(_flow.Agent, _memory.Known, _memory.MissingRequired, _memory.RequestSubmitted, _memory.RequestId, _tools.EndRequested,
-                _lookups.Known.Count > 0, _lookups.Remembered.Count > 0, _lookups.TotalMisses, _callerName);
+            return new BrainState(_flow.Agent, _memory.Known, _memory.MissingRequired, _memory.RequestSubmitted, _memory.RequestId, EndRequested,
+                _identity.AnyKnown, _key1?.Verified == true || _key4?.Verified == true || _sessions.Values.Any(s => s.Lookups.Remembered.Count > 0), _lookups.TotalMisses, _callerName);
     }
 
     // ── the conversation ──────────────────────────────────────────────────────
@@ -254,6 +302,9 @@ public sealed partial class ConversationBrain : IHandoffTarget
         return null;
     }
 
+    // The recognition has ended (with the caller known or not)
+    public bool RecognitionOver => _recognition.IsCompleted;
+
     // Waits for the recognition that was started with the call, at most `limit`; true when it is over (it never throws: a failure leaves the caller unknown)
     public async Task<bool> WaitForRecognitionAsync(TimeSpan limit, CancellationToken ct)
     {
@@ -278,11 +329,23 @@ public sealed partial class ConversationBrain : IHandoffTarget
             _history.Add(ChatMessage.Assistant(text));
     }
 
+    public void ReplyCutOff()
+    {
+        lock (_gate)
+        {
+            _tools.ReadBackCutOff();
+            ActiveEngine?.CutOff();
+        }
+    }
+
     public void AddCallerTurn(string text)
     {
         lock (_gate)
         {
+            if (IsSaidSecret(text))
+                text = KeypadText.SaidAloud;
             _memory.Turn++;
+            _memory.NoteCallerWords(text);
             _history.Add(ChatMessage.User(text));
             Trim();
         }
@@ -293,25 +356,28 @@ public sealed partial class ConversationBrain : IHandoffTarget
     {
         lock (_gate)
             if (_history.Count > 0 && _history[^1].Role == "user")
-                _history[^1] = ChatMessage.User($"{_history[^1].Content} {text}");
+            {
+                var joined = $"{_history[^1].Content} {text}";
+                _history[^1] = ChatMessage.User(IsSaidSecret(joined) ? KeypadText.SaidAloud : joined);
+                _memory.NoteCallerWords(_history[^1].Content);   // the whole turn: "yes... actually wait" takes the yes back
+            }
     }
 
     // The reply was spoken: it becomes part of the conversation
-    public void CommitReply(string text)
+    // interruptedOf: the caller cut the reply off; this is what they heard of it and that is how long the reply was (the trace says so)
+    public void CommitReply(string text, int? interruptedOf = null)
     {
         lock (_gate)
         {
-            // the lean mode: the reply's tool calls and their results come first (the next turn's "the first one" is about them), then what was heard of it, without
-            // the words its tool calls already hold
-            if (_leanTrail is { Count: > 0 } trail)
+            if (interruptedOf is not null)
+                ActiveEngine?.CutOff(text);
+            if (_turnTrace is { } trace)
             {
-                var said = string.Join(" ", trail.Where(m => m.Role == "assistant" && !string.IsNullOrWhiteSpace(m.Content)).Select(m => m.Content.Trim()));
-                text = (text ?? "").Trim();
-                if (said.Length > 0 && text.StartsWith(said, StringComparison.Ordinal))
-                    text = text[said.Length..].Trim();
-                _history.AddRange(trail);
+                _turnTrace = null;
+                if (interruptedOf is { } whole)
+                    trace.Delivery = $"interrupted: about {(text ?? "").Trim().Length} of {whole} characters heard";
+                Finish(trace, "spoken", text ?? "");
             }
-            _leanTrail = null;
             if (!string.IsNullOrWhiteSpace(text))
                 _history.Add(ChatMessage.Assistant(text));
             Trim();
@@ -324,6 +390,13 @@ public sealed partial class ConversationBrain : IHandoffTarget
     {
         lock (_gate)
         {
+            // what the application believes the caller heard is cut back too, whatever the model's history holds
+            if (heard.Trim() != whole.Trim())
+            {
+                ActiveEngine?.CutOff(heard);
+                if (_lastWritten is { } written && !string.IsNullOrWhiteSpace(_options.TraceFolder))
+                    TurnTrace.WriteDelivery(_options.TraceFolder, written.Call, written.Turn, written.Attempt, $"cut off after it was sent: about {heard.Trim().Length} of {whole.Trim().Length} characters heard");
+            }
             if (_history.Count == 0 || _history[^1].Role != "assistant" || (_history[^1].Content ?? "").Trim() != whole.Trim() || heard.Trim() == whole.Trim())
                 return;
             if (heard.Trim().Length == 0)
@@ -341,41 +414,79 @@ public sealed partial class ConversationBrain : IHandoffTarget
         {
             var history = new List<ChatMessage>(_history) { ChatMessage.User(callerText) };
             Trim(history);
-            if (_flow.IsLean)
-                return (LeanMessages(history, []), LeanDefinitions(), null);
-
-            var structured = !ReplyModes.IsTools(_options.ReplyMode);
-            IReadOnlyList<ChatMessage> messages = [ChatMessage.System(PromptBuilder.Build(_flow, _memory, structured, _tools.HasLookups, _lookups.Remembered, known: _lookups.Known, lookedUp: _lookups.ForPrompt(LookupState.PromptChars), today: _tools.TodayLine, held: _lookups.Held, notShown: _lookups.NotInPrompt(LookupState.PromptChars))), .. history];
-            return (messages, structured ? _tools.ReplyDefinitions : _tools.Definitions, structured ? ReplyArgs.FunctionName : null);
+            IReadOnlyList<ChatMessage> messages = [ChatMessage.System(PromptBuilder.Build(_flow, _memory, _tools.HasLookups, _lookups.Remembered, known: _lookups.Known, lookedUp: _lookups.ForPrompt(LookupState.PromptChars), today: _tools.TodayLine, held: _lookups.Held, notShown: _lookups.NotInPrompt(LookupState.PromptChars))), .. history];
+            return (messages, _tools.ReplyDefinitions, ReplyArgs.FunctionName);
         }
     }
 
     private void Trim() => Trim(_history);
 
-    // The conversation the model is given: the last Agent:MaxHistoryMessages messages, or, in the lean mode, the flow's MaxMessages (0: all), cut so it starts with a
-    // caller's turn (a tool's result is never left without the call it answers). Under the brain's lock.
+    // The conversation the model is given: the last Agent:MaxHistoryMessages messages. Under the brain's lock.
     private void Trim(List<ChatMessage> history)
     {
-        if (_flow.IsLean)
-        {
-            var max = _flow.Lean?.MaxMessages ?? 0;
-            if (max <= 0 || history.Count <= max)
-                return;
-            var cut = history.Count - max;
-            while (cut < history.Count && history[cut].Role != "user")
-                cut++;
-            history.RemoveRange(0, cut);
-            return;
-        }
         var extra = history.Count - Math.Max(2, _options.MaxHistoryMessages);
         if (extra > 0)
             history.RemoveRange(0, extra);
     }
 
+    // What the call holds now, for the turn trace: the flow's orchestrator state and context line, the value it holds (the quote in hand), the verification
+    private object TraceState() => new
+    {
+        flow = _flow.Agent,
+        held = _lookups.Held,
+        verified = _lookups.Remembered.Count > 0,
+    };
+
+    // A trace for this turn, told what it must never write: the verifying lookups of every flow this call has been in, the shared passcode, and
+    // whatever was typed on the keypad. Under the brain's lock.
+    private TurnTrace NewTrace()
+    {
+        var trace = new TurnTrace
+        {
+            Call = _tag, Turn = _memory.Turn, Attempt = ++_replies, Flow = _flow.Agent,
+            Heard = TurnTrace.Safe(_history.LastOrDefault(m => m.Role == "user")?.Content), StateBefore = TraceState(),
+        };
+        TellSecrets(trace);
+        return trace;
+    }
+
+    private void TellSecrets(TurnTrace trace)
+    {
+        foreach (var query in _sessions.Values.Select(s => s.Flow).Append(_flow).SelectMany(f => f.Queries).Where(q => q.Remember.Count > 0))
+            trace.Verifying(query.Name, query.Args.Select(a => a.Name));
+        trace.Secret(_context?.SharedPasscode);
+        foreach (var message in _sessions.Values.SelectMany(s => s.History).Where(m => m.Role == "user" && KeypadText.IsTyped(m.Content)))
+            trace.Secret(message.Content);
+    }
+
+    // The reply's trace, told again of what it must not write: a hand-off in this reply may have brought a flow with its own verifying lookup
+    private TurnTrace? TraceOf(BrainReply reply)
+    {
+        lock (_gate)
+        {
+            if (reply.Tracing is { } trace)
+                TellSecrets(trace);
+            return reply.Tracing;
+        }
+    }
+
+    private void Finish(TurnTrace trace, string outcome, string spoke)
+    {
+        lock (_gate)
+        {
+            trace.Spoke = spoke;
+            trace.Delivery ??= outcome == "spoken" ? "sent to the voice in full" : $"not spoken ({outcome})";
+            _lastWritten = (trace.Call, trace.Turn, trace.Attempt);
+            trace.StateAfter = TraceState();
+            TellSecrets(trace);
+            trace.Write(_options.TraceFolder, outcome);
+        }
+    }
+
     private List<ChatMessage> BuildMessages(IReadOnlyList<ChatMessage> thisReply)
     {
         lock (_gate)
-            return [ChatMessage.System(PromptBuilder.Build(_flow, _memory, structured: !ReplyModes.IsTools(_options.ReplyMode), lookups: _tools.HasLookups, remembered: _lookups.Remembered, known: _lookups.Known, lookedUp: _lookups.ForPrompt(LookupState.PromptChars), today: _tools.TodayLine, held: _lookups.Held, notShown: _lookups.NotInPrompt(LookupState.PromptChars))), .. _history, .. thisReply];
+            return [ChatMessage.System(PromptBuilder.Build(_flow, _memory, lookups: _tools.HasLookups, remembered: _lookups.Remembered, known: _lookups.Known, lookedUp: _lookups.ForPrompt(LookupState.PromptChars), today: _tools.TodayLine, held: _lookups.Held, notShown: _lookups.NotInPrompt(LookupState.PromptChars))), .. _history, .. thisReply];
     }
 
     // ── hand-off to another flow ─────────────────────────────────────────────
@@ -399,8 +510,8 @@ public sealed partial class ConversationBrain : IHandoffTarget
         }
     }
 
-    // A key of the flow's keypad menu chose another flow: the same swap as a hand-off (the call's lookups, so a recognised number and a verified
-    // company, are kept), but not limited to the flow's hand-offs (the menu was checked when the flows loaded) and with nothing carried: it is the
+    // A key of the flow's keypad menu chose another flow: the same swap as a hand-off (the recognised number is the call's; what each flow looked up
+    // and verified stays in that flow), but not limited to the flow's hand-offs (the menu was checked when the flows loaded) and with nothing carried: it is the
     // caller's choice, not the model's. Called from the call's event loop.
     public HandoffOutcome SwitchFlow(string to)
     {
@@ -410,6 +521,7 @@ public sealed partial class ConversationBrain : IHandoffTarget
                 return Refused(Policy.Policy.Current.Text("handOffUnavailable", ("to", to)));
             if (_handoffs >= _options.MaxHandoffs)
                 return Refused(Policy.Policy.Current.Text("handOffTooMany", ("count", _handoffs.ToString())));
+            Interlocked.Increment(ref _menuSwitches);
             return Swap(target, [], null, "menu switch");
         }
     }
@@ -425,18 +537,29 @@ public sealed partial class ConversationBrain : IHandoffTarget
         }
     }
 
-    // Under the brain's lock: the call goes on in another flow, with its own memory, tools and guard
+    // Under the brain's lock: the call goes on in another flow, in that flow's own session (a new one the first time, the same one when the call comes back).
+    // Nothing of the flow that is left goes along, except the details named in "carry" and, for a hand-off the model made, the caller's words that asked for it.
     private HandoffOutcome Swap(Flow target, IEnumerable<string> carry, string? say, string how)
     {
         var from = _flow;
         var oldKnown = _memory.Known;
-        var (memory, tools, guard) = Assemble(target, _memory.Turn);
+        var turn = _memory.Turn;
+        var asked = how == "hand_off" && _history.LastOrDefault(m => m.Role == "user") is { } words && !KeypadText.IsTyped(words.Content) ? words : null;
+        var returning = _sessions.TryGetValue(target.Agent, out var session);
+        if (!returning)
+            session = _sessions[target.Agent] = new FlowSession(_identity);
+        if (!returning || !ReferenceEquals(session!.Flow, target))   // the flow file was saved again since: its new rules, with its own conversation and lookups
+            Assemble(session!, target, turn);
+        var memory = session!.Memory;
+        memory.Turn = turn;
         var carried = memory.CarryFrom(oldKnown, carry);
 
-        _flow = target;
-        _memory = memory;
-        _tools = tools;
-        _guard = guard;
+        _active = session;
+        if (asked is not null)
+        {
+            _history.Add(asked);
+            Trim();
+        }
         _handoffs++;
         ApplyPrefill();   // the number on file already told this flow who is calling
 
@@ -475,135 +598,57 @@ public sealed partial class ConversationBrain : IHandoffTarget
     // request per turn, ConversationBrain.Structured.cs) or "tools" (text and separate functions, below).
     public async IAsyncEnumerable<string> RespondAsync(BrainReply reply, [EnumeratorCancellation] CancellationToken ct = default)
     {
+        if (!string.IsNullOrWhiteSpace(_options.TraceFolder))
+            lock (_gate)
+            {
+                if (_turnTrace is { } unfinished)
+                    Finish(unfinished, "replaced", "");
+                _turnTrace = reply.Tracing = NewTrace();
+                reply.Chat = new TracingChat(_chat, () => TraceOf(reply));
+            }
+        var completed = false;
+        var said = new StringBuilder();
+        try
+        {
+            await foreach (var sentence in AnswerAsync(reply, ct).WithCancellation(ct))
+            {
+                said.Append(sentence).Append(' ');
+                yield return sentence;
+            }
+            completed = true;
+        }
+        finally
+        {
+            // a reply that was stopped or failed is never committed: its trace is written now. A completed one waits to be heard (CommitReply)
+            if (!completed && reply.Tracing is { } trace)
+                Finish(trace, ct.IsCancellationRequested ? "cancelled" : "failed", said.ToString().Trim());
+        }
+    }
+
+    private async IAsyncEnumerable<string> AnswerAsync(BrainReply reply, [EnumeratorCancellation] CancellationToken ct)
+    {
         await WaitForRecognitionAsync(TimeSpan.FromMilliseconds(_options.ReplyRecognitionWaitMs), ct);
         if (SaveTypedNumber() is { } typedNumber)
             reply.Tools.Add(new ToolTrace("save_info", "{}", "{}", typedNumber));   // the digits stay out of the trace (the log line masks them)
-        bool lean;
-        lock (_gate)
-            lean = _flow.IsLean;
-        var inner = lean ? RespondLeanAsync(reply, ct) : ReplyModes.IsTools(_options.ReplyMode) ? RespondToolsAsync(reply, ct) : RespondStructuredAsync(reply, ct);
-        await foreach (var sentence in inner.WithCancellation(ct))
-            yield return sentence;
-    }
-
-    // The "tools" mode
-    private async IAsyncEnumerable<string> RespondToolsAsync(BrainReply reply, [EnumeratorCancellation] CancellationToken ct)
-    {
-        var spoken = new StringBuilder();
-        var screen = new ReplyScreen();
-        var firstText = false;
-        var firstSentence = false;
-        var roundMessages = new List<ChatMessage>();
-        var finished = false;
-
-        lock (_gate)
-            _logger.LogInformation("BRAIN [{Tag}] turn state ({Flow}): {State}", _tag, _flow.Agent, _memory.StateSummary(forLog: true));
-
-        var rounds = Math.Max(1, _options.MaxToolRounds);
-        for (var round = 0; round < rounds; round++)
+        if (SaidInsteadLine() is { } instead)
         {
-            reply.Rounds = round + 1;
-            var chunker = new SentenceChunker(_options.SentenceMinChars);
-            var roundText = new StringBuilder();
-            IReadOnlyList<ToolCall> calls = [];
-
-            // the tools are those of the flow at the START of the round: a hand-off in this round applies to the next
-            IReadOnlyList<ToolDefinition> definitions;
-            lock (_gate)
-                definitions = _tools.Definitions;
-
-            var requestTs = Stopwatch.GetTimestamp();
-            long firstTextMs = -1;
-            ChatUsage? usage = null;
-            var streamed = false;
-            try
-            {
-            await foreach (var delta in _chat.StreamAsync(BuildMessages(roundMessages), definitions, _tag, ct))
-            {
-                if (delta is ToolCallsDelta toolCalls)
-                {
-                    calls = toolCalls.Calls;
-                    continue;
-                }
-                if (delta is UsageDelta reported)
-                {
-                    usage = reported.Usage;
-                    continue;
-                }
-                if (delta is not TextDelta text)
-                    continue;
-                if (firstTextMs < 0)
-                    firstTextMs = (long)Stopwatch.GetElapsedTime(requestTs).TotalMilliseconds;
-
-                if (!firstText)
-                {
-                    firstText = true;
-                    reply.OnFirstText?.Invoke();
-                }
-                foreach (var sentence in chunker.Add(text.Text))
-                {
-                    if (Screen(sentence, reply, screen) is not { } safe)
-                        continue;
-                    if (!firstSentence)
-                    {
-                        firstSentence = true;
-                        reply.OnFirstSentence?.Invoke();
-                    }
-                    roundText.Append(safe).Append(' ');
+            var spoken = new StringBuilder();
+            var screen = new ReplyScreen();
+            var state = new SpeechState();
+            foreach (var sentence in SentencesOf(instead))
+                if (Speak(sentence, reply, screen, state, spoken) is { } safe)
                     yield return safe;
-                }
-            }
-            streamed = true;
-            }
-            finally
-            {
-                AddRequestStep(reply, round, requestTs, firstTextMs, usage, streamed);
-            }
-
-            if (chunker.Finish() is { } rest && Screen(rest, reply, screen) is { } safeRest)
-            {
-                if (!firstSentence)
-                {
-                    firstSentence = true;
-                    reply.OnFirstSentence?.Invoke();
-                }
-                roundText.Append(safeRest);
-                yield return safeRest;
-            }
-            spoken.Append(roundText).Append(' ');
-
-            if (calls.Count == 0)
-            {
-                finished = true;
-                break;
-            }
-
-            // run the tools in code; their results go back to GPT
-            var results = new List<ChatMessage>();
-            var alwaysFollowUp = false;
-            foreach (var call in calls)
-            {
-                ToolOutcome outcome;
-                lock (_gate)
-                    outcome = _tools.Execute(call);
-                _logger.LogInformation("TOOL [{Tag}] {Log}", _tag, outcome.LogLine);
-                reply.Tools.Add(new ToolTrace(call.Name, call.ArgumentsJson, outcome.ResultJson, outcome.LogLine));
-                results.Add(ChatMessage.ToolResult(call.Id, outcome.ResultJson));
-                alwaysFollowUp |= outcome.AlwaysFollowUp;
-            }
-            roundMessages.Add(ChatMessage.AssistantCalling(roundText.ToString().Trim(), calls));
-            roundMessages.AddRange(results);
-
-            if (!alwaysFollowUp && roundText.Length > 0)
-            {
-                finished = true;   // it already answered the caller; there is nothing left to relay
-                break;
-            }
+            reply.Text = spoken.ToString().Trim();
+            yield break;
         }
-
-        if (!finished)
-            _logger.LogWarning("BRAIN [{Tag}] stopped after {Rounds} rounds of tool calls without a final answer", _tag, rounds);
-        reply.Text = spoken.ToString().Trim();
+        if (UsesNewEngine)
+        {
+            await foreach (var sentence in UsesNewMenu ? MenuAnswerAsync(reply, ct) : EngineAnswerAsync(reply, ct))
+                yield return sentence;
+            yield break;
+        }
+        await foreach (var sentence in RespondStructuredAsync(reply, ct).WithCancellation(ct))
+            yield return sentence;
     }
 
     // Returns what may be spoken for this sentence, or null to say nothing (a substitute already said in this reply)

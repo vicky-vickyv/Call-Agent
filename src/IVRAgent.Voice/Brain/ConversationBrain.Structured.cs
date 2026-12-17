@@ -63,6 +63,7 @@ public sealed partial class ConversationBrain
         public JsonNode? SubmitRefusal;
         public JsonNode? HandOffResult;
         public bool HandOffLineSpoken;
+        public bool HandOffComplete;   // the system's line said everything: the model is not asked again
         public LookupRequest? Lookup;
         public Task<(string ResultJson, string LogLine)>? LookupTask;   // started the moment the model's "lookup" was complete, so it runs while it writes the rest
         public bool LookupActive;
@@ -84,12 +85,10 @@ public sealed partial class ConversationBrain
         var roundMessages = new List<ChatMessage>();
         var finished = false;
 
-        BrainTools.OfferedGroups? offeredGroups;
         lock (_gate)
         {
             _logger.LogInformation("BRAIN [{Tag}] turn state ({Flow}): {State}", _tag, _flow.Agent, _memory.StateSummary(forLog: true));
             state.CallerFigures = CallerFigures();
-            offeredGroups = _tools.TakeOfferedGroups();   // the groups the last list offered are for this turn only
         }
 
         // a typed passcode is checked, and answered when it verifies, by the system (ConversationBrain.Typed.cs)
@@ -114,27 +113,27 @@ public sealed partial class ConversationBrain
             state.LookupAnswered = true;
             roundMessages.AddRange(picked.Seed);
         }
-        // a group picked from the ones a list just offered is looked up by the system (ConversationBrain.PickedGroup.cs)
-        else if (await TryPickedGroupAsync(offeredGroups, reply, ct) is { } pickedGroup)
-        {
-            state.LookupKeys.Add(pickedGroup.Key);
-            state.LookupAnswered = true;
-            roundMessages.AddRange(pickedGroup.Seed);
-        }
-        // "more" after part of a ranked list: the next batch is looked up by the system (ConversationBrain.MorePaged.cs)
-        else if (await TryMorePagedAsync(reply, ct) is { } morePaged)
-        {
-            state.LookupKeys.Add(morePaged.Key);
-            state.LookupAnswered = true;
-            roundMessages.AddRange(morePaged.Seed);
-        }
         // any other "more": the model is reminded of its last answer, so it moves on instead of repeating it
         else if (MoreNote() is { } moreNote)
             roundMessages.Add(moreNote);
 
         var rounds = Math.Max(1, _options.MaxToolRounds);
+        var menuAtStart = Volatile.Read(ref _menuSwitches);
         for (var round = 0; round < rounds; round++)
         {
+            if (LeftByMenu(menuAtStart))
+                yield break;
+            // handed over to a demo or a call back the new engine takes: it gets the caller's own words, so a name or a time they said is not asked for again
+            if (round > 0 && (UsesNewKey2 || UsesNewCallBack))
+            {
+                if (UsesNewKey2 && state.Sentences == 0 && Speak("Sure, let's set up a demo request.", reply, screen, state, spoken) is { } opening)
+                    yield return opening;
+                await foreach (var sentence in EngineAnswerAsync(reply, ct, arriving: true))
+                    yield return sentence;
+                reply.Text = $"{spoken.ToString().Trim()} {reply.Text}".Trim();
+                yield break;
+            }
+            var roundSession = _active;
             reply.Rounds = round + 1;
             var turn = new Turn();
             var parser = new ReplyStreamParser();
@@ -155,7 +154,7 @@ public sealed partial class ConversationBrain
             var streamed = false;
             try
             {
-            await foreach (var delta in _chat.StreamAsync(BuildMessages(roundMessages), definitions, _tag, ct, ReplyArgs.FunctionName))
+            await foreach (var delta in (reply.Chat ?? _chat).StreamAsync(BuildMessages(roundMessages), definitions, _tag, ct, ReplyArgs.FunctionName))
             {
                 if (firstTextMs < 0 && delta is TextDelta or ToolArgumentsDelta)
                     firstTextMs = (long)Stopwatch.GetElapsedTime(requestTs).TotalMilliseconds;
@@ -277,9 +276,9 @@ public sealed partial class ConversationBrain
                 reply.Tools.Add(new ToolTrace("lookup", BrainTools.Json(new { query = turn.Lookup!.Query, args = turn.Lookup.Args.Keys }), lookupJson, lookupLog));
                 turn.LookupResult = JsonNode.Parse(lookupJson);
                 lock (_gate)
-                    _tools.ApplyLookupEffects();   // a checked time is taken into the call's memory
-                _lookups.AddFacts(NumberGuard.FactsIn(lookupJson));   // the only figures the model may now say about the caller's data
-                _lookups.AddWords(NameWatch.WordsIn(lookupJson));
+                    roundSession.Tools.ApplyLookupEffects();   // a checked time is taken into the call's memory
+                roundSession.Lookups.AddFacts(NumberGuard.FactsIn(lookupJson));   // the only figures the model may now say about the caller's data
+                roundSession.Lookups.AddWords(NameWatch.WordsIn(lookupJson));
                 state.LookupAnswered = true;
             }
 
@@ -298,8 +297,9 @@ public sealed partial class ConversationBrain
             if (turn.Refused.Count > 0)
                 instructions.Add(Policy.Policy.Current.Text("roundRefused"));
             if (turn.SubmitRefusal is not null)
-                instructions.Add(Policy.Policy.Current.Text("roundSubmitRefused"));
-            if (turn.HandOffResult is not null)
+                // already saved is not a failure: the caller hears that it is done (8 Dec 2026: "I can't submit that again", then the call ended)
+                instructions.Add(Policy.Policy.Current.Text(turn.SubmitRefusal["code"]?.ToString() == "already_submitted" ? "roundSubmitAlready" : "roundSubmitRefused"));
+            if (turn.HandOffResult is not null && !turn.HandOffComplete)
                 instructions.Add(Policy.Policy.Current.Text(turn.HandOffLineSpoken ? "roundHandOffSaid" : "roundHandOffNotSaid"));
             // The request is saved and its closing is said: nothing is left to ask the model, whatever else it sent with the yes (seen live on the first booked demo: it tried to save
             // the time again, was refused, asked for a time to check, and the call went on for twenty seconds after "Goodbye" instead of ending).
@@ -335,23 +335,23 @@ public sealed partial class ConversationBrain
                     _logger.LogInformation("BRAIN [{Tag}] the call was ended with nothing said: the goodbye was said", _tag);
                     yield return safeGoodbye;
                 }
-                // the model's words ended as a statement: the flow's own question goes on the end, so the caller is always invited to continue
-                if (!turn.SuppressSay && state.Sentences > spokenBeforeRound && FollowUpFor(spoken.ToString(), turn) is { } followUp
-                    && Speak(followUp, reply, screen, state, spoken) is { } safeFollowUp)
-                {
-                    _logger.LogInformation("BRAIN [{Tag}] the reply was a statement: the flow's follow-up question was added", _tag);
-                    yield return safeFollowUp;
-                }
                 finished = true;
                 break;
             }
 
+            // a hand-off: the next request is the new flow's. It gets the hand-off and what was said in this round, nothing the old flow looked up, saved or asked
+            var moved = !ReferenceEquals(roundSession, _active);
+            if (moved)
+            {
+                roundMessages.Clear();
+                call = new ToolCall(call?.Id ?? $"call_reply_{round + 1}", ReplyArgs.FunctionName, BrainTools.Json(new { hand_off = turn.HandOffTarget }));
+            }
             var toolCall = call ?? new ToolCall($"call_reply_{round + 1}", ReplyArgs.FunctionName, arguments.Length > 0 ? arguments.ToString() : "{}");
             var result = new JsonObject
             {
-                ["saved"] = turn.Saved,
-                ["refused"] = turn.Refused,
-                ["spoken_to_the_caller_so_far"] = spoken.ToString().Trim(),
+                ["saved"] = moved ? new JsonArray() : turn.Saved,
+                ["refused"] = moved ? new JsonArray() : turn.Refused,
+                ["spoken_to_the_caller_so_far"] = (moved ? spoken.ToString(charsBeforeRound, spoken.Length - charsBeforeRound) : spoken.ToString()).Trim(),
                 ["instruction"] = string.Join(" ", instructions) + " " + Policy.Policy.Current.Text("roundHeardNote"),
             };
             if (turn.SubmitRefusal is not null)

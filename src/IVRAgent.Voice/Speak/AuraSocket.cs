@@ -33,7 +33,6 @@ public static class AuraProtocol
     };
 
     public const string FlushMessage = """{"type":"Flush"}""";
-    public const string CloseMessage = """{"type":"Close"}""";
 
     // Relaxed escaping keeps apostrophes and non-ASCII letters readable; it is still valid JSON
     private static readonly JsonSerializerOptions SpeakJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };

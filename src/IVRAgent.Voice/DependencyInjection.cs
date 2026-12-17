@@ -1,4 +1,4 @@
-using IVRAgent.Application.Abstractions;
+﻿using IVRAgent.Application.Abstractions;
 using IVRAgent.Application.Dashboard;
 using IVRAgent.Application.Options;
 using IVRAgent.Application.Runtime;
@@ -12,7 +12,11 @@ using IVRAgent.Voice.Llm;
 using IVRAgent.Voice.Phone;
 using IVRAgent.Voice.Session;
 using IVRAgent.Voice.Speak;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace IVRAgent.Voice;
 
@@ -38,9 +42,55 @@ public static class DependencyInjection
         services.AddSingleton<IPostCallStage, WholeRecordingStage>();
         services.AddSingleton<IPostCallStage, SecondTranscriptStage>();
         services.AddSingleton<IPostCallStage, AnalysisStage>();
+        services.AddSingleton<IPostCallStage, TwilioPriceStage>();
         services.AddSingleton<PostCallWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<PostCallWorker>());
         services.AddHostedService<RetentionSweeper>();
+        services.AddSingleton(sp =>
+        {
+            // the fixed reports of Data/reports.json; a file that is missing or wrong switches them off, it does not stop the app
+            var file = Path.Combine(sp.GetRequiredService<IHostEnvironment>().ContentRootPath, "Data", "reports.json");
+            try
+            {
+                return Reports.ReportCatalog.Load(file);
+            }
+            catch (Exception ex)
+            {
+                sp.GetRequiredService<ILogger<Reports.ReportCatalog>>().LogError("REPORTS are off: {File} cannot be used: {Error}", file, ex.Message);
+                return Reports.ReportCatalog.Empty;
+            }
+        });
+        // the look of every mail (Data/mail); it carries the agent's name
+        services.AddSingleton(sp =>
+        {
+            var agent = sp.GetRequiredService<IOptionsMonitor<AgentOptions>>();
+            var mail = sp.GetRequiredService<IOptionsMonitor<MailOptions>>();
+            return new Mail.MailLayout(Path.Combine(sp.GetRequiredService<IHostEnvironment>().ContentRootPath, "Data", "mail"),
+                () => agent.CurrentValue.Name is { Length: > 0 } name ? name : mail.CurrentValue.Accounts.Values.Select(a => a.FromName).FirstOrDefault(n => n.Length > 0) ?? "");
+        });
+        services.AddSingleton<Reports.ReportMail>();
+        services.AddSingleton(sp =>
+        {
+            // what can be reported (Data/issues.json), treated like the reports file
+            var file = Path.Combine(sp.GetRequiredService<IHostEnvironment>().ContentRootPath, "Data", "issues.json");
+            try
+            {
+                return Issues.IssueCatalog.Load(file);
+            }
+            catch (Exception ex)
+            {
+                sp.GetRequiredService<ILogger<Issues.IssueCatalog>>().LogError("ISSUES are off: {File} cannot be used: {Error}", file, ex.Message);
+                return Issues.IssueCatalog.Empty;
+            }
+        });
+        services.AddSingleton(sp =>
+        {
+            var configuration = sp.GetRequiredService<IConfiguration>();
+            return new Issues.IssueDesk(sp.GetRequiredService<IDataAccess>(), sp.GetRequiredService<IMailSender>(), sp.GetRequiredService<IOptionsMonitor<MailOptions>>(),
+                sp.GetRequiredService<Issues.IssueCatalog>(), name => !string.IsNullOrWhiteSpace(configuration.GetConnectionString(name)),
+                sp.GetRequiredService<ILogger<Issues.IssueDesk>>(), sp.GetRequiredService<Mail.MailLayout>());
+        });
+        services.AddHostedService<Reports.ReportMailWorker>();
         services.AddSingleton<CallHistoryWriter>();
         services.AddSingleton<SpeechCache>();   // fixed-line audio shared across calls
         services.AddSingleton<CallSessionFactory>();

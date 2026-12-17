@@ -2,21 +2,8 @@ using System.Text.Json;
 
 namespace IVRAgent.Voice.Brain;
 
-// How the brain talks to GPT. Two modes (Agent:ReplyMode):
-//   "structured"  one request per turn: GPT must call the function "reply" with everything the turn needs (what to say,
-//                 what to save, whether to submit, hand off, leave a message, end the call). The words in "say" are
-//                 spoken AS THEY ARE WRITTEN, and the code does the rest, so a normal turn is ONE request and the caller
-//                 hears the first sentence after about one round trip (instead of two or three).
-//   "tools"       the older way: GPT answers in text and calls save_info, read_back, submit_request ... as separate
-//                 functions, so a turn that saves something is two requests (the save, then the answer).
-public static class ReplyModes
-{
-    public const string Structured = "structured";
-    public const string Tools = "tools";
-
-    public static bool IsTools(string? mode) => string.Equals(mode?.Trim(), Tools, StringComparison.OrdinalIgnoreCase);
-}
-
+// The structured reply: GPT calls the function "reply" with everything the turn needs (what to say, save, submit, hand off, leave a message,
+// end the call); the words in "say" are spoken as they are written and the code does the rest. The data desks (Key 1, Key 4) use the lean mode instead (Flow.ReplyMode).
 public sealed record ReplyDetail(string Field, string Value);
 
 // "Look this up": the name of one of the flow's queries and the values the model supplied for its arguments

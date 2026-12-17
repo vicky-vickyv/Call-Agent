@@ -65,11 +65,7 @@ public sealed class TwilioController : ControllerBase
     // resume: this stream continues a call that was passed to a person (a parameter the session reads, TransferNotes.ResumeNobody or ResumeTalked): it does not greet again with the
     // consent line. Nobody reached: it says so and asks the callback flow's first question. The person talked: the flow asks whether that call gave the caller what they wanted.
 
-    // recordingStatusUrl: when set, Twilio first starts recording the whole call (<Start><Recording>), and reports there when the file is ready. Only on the call's first
-    // answer: the recording runs to the hang-up, through the stream, a ring to a person and a later stream. Both tracks on two channels, the silences kept, so the file's
-    // times are the call's times.
-    public static string StreamTwiml(string streamUrl, string? flow = null, string? callerNumber = null, string? calledNumber = null, string? afterStreamUrl = null, string? resume = null,
-        string? recordingStatusUrl = null)
+    public static string StreamTwiml(string streamUrl, string? flow = null, string? callerNumber = null, string? calledNumber = null, string? afterStreamUrl = null, string? resume = null)
     {
         var parameters = new List<(string Name, string Value)>();
         if (flow is not null)
@@ -83,10 +79,6 @@ public sealed class TwilioController : ControllerBase
 
         var url = SecurityElement.Escape(streamUrl);
         var lines = new List<string> { """<?xml version="1.0" encoding="UTF-8"?>""", "<Response>" };
-        if (!string.IsNullOrWhiteSpace(recordingStatusUrl))
-            lines.AddRange(["    <Start>",
-                $"""        <Recording channels="dual" track="both" trim="do-not-trim" recordingStatusCallback="{SecurityElement.Escape(recordingStatusUrl)}" recordingStatusCallbackMethod="POST" recordingStatusCallbackEvent="completed absent"/>""",
-                "    </Start>"]);
         lines.Add("    <Connect>");
         if (parameters.Count == 0)
             lines.Add($"""        <Stream url="{url}"/>""");
@@ -105,12 +97,18 @@ public sealed class TwilioController : ControllerBase
 
     // Rings the person the caller was passed to. answerOnBridge: the caller hears ringing until the person answers. callerId: what the person's phone shows (null: Twilio's default).
     // action: Twilio reports how the ring ended there (completed, no-answer, busy, failed, canceled).
-    public static string TransferDialTwiml(string number, string? callerId, int ringSeconds, string resultUrl)
+    // recordingStatusUrl: when set, Twilio starts recording the call before it rings (<Start><Recording>) and reports there when the file is ready. Twilio records
+    // only calls that are passed to a person (our own recording has everything else): it runs from here to the hang-up, through the ring, the talk and any later
+    // stream. Both tracks on two channels, the silences kept, so the file's times are the call's times.
+    public static string TransferDialTwiml(string number, string? callerId, int ringSeconds, string resultUrl, string? recordingStatusUrl = null)
     {
+        var record = string.IsNullOrWhiteSpace(recordingStatusUrl) ? ""
+            : $"""<Start><Recording channels="dual" track="both" trim="do-not-trim" recordingStatusCallback="{SecurityElement.Escape(recordingStatusUrl)}" recordingStatusCallbackMethod="POST" recordingStatusCallbackEvent="completed absent"/></Start>""";
         var caller = string.IsNullOrWhiteSpace(callerId) ? "" : $" callerId=\"{SecurityElement.Escape(callerId.Trim())}\"";
         return $"""
             <?xml version="1.0" encoding="UTF-8"?>
             <Response>
+                {record}
                 <Dial{caller} timeout="{Math.Clamp(ringSeconds, 5, 120)}" answerOnBridge="true" action="{SecurityElement.Escape(resultUrl)}" method="POST">
                     <Number>{SecurityElement.Escape(number.Trim())}</Number>
                 </Dial>
@@ -129,27 +127,26 @@ public sealed class TwilioController : ControllerBase
         </Response>
         """;
 
-    // What to answer a call with, a short name for the log, and whether Twilio records the whole call. calledNumber picks the flow (Agent:NumberFlows, else the default).
-    private (string Twiml, string What, bool WholeCall) Answer(string? calledNumber, string? callerNumber = null)
+    // What to answer a call with, and a short name for the log. calledNumber picks the flow (Agent:NumberFlows, else the default).
+    private (string Twiml, string What) Answer(string? calledNumber, string? callerNumber = null)
     {
         if (_twilio.LinkCheckOnly)
-            return (LinkCheckTwiml, "the link-check message (Twilio:AnswerWith is link-check)", false);
+            return (LinkCheckTwiml, "the link-check message (Twilio:AnswerWith is link-check)");
 
         // A paid service has said its credit is used up: the call is declined politely before it opens a stream and spends anything
         if (_credit.IsOut(out var service))
-            return (DeclineTwiml(IVRAgent.Voice.Policy.Policy.Current.Text("unavailable")), $"the polite decline, because {service} is out of credit (declined until a call gets through again)", false);
+            return (DeclineTwiml(IVRAgent.Voice.Policy.Policy.Current.Text("unavailable")), $"the polite decline, because {service} is out of credit (declined until a call gets through again)");
 
         var links = TwilioLinks.From(_config["PublicUrl"]);
         if (!links.Ok)
-            return (LinkCheckTwiml, $"the link-check message, because {links.Problem}", false);
+            return (LinkCheckTwiml, $"the link-check message, because {links.Problem}");
 
         var flow = _agent.FlowForNumber(calledNumber);
         // only when some transfer can ring a phone does Twilio get asked what to do after the stream: without one, a call ends when the stream does, as it always did
         var after = _agent.AnyTransferReady ? links.AfterStreamUrl : null;
-        var recording = _agent.Recording is { Enabled: true, WholeCall: true } ? links.RecordingStatusUrl : null;
-        return (StreamTwiml(links.StreamUrl!, flow, callerNumber, calledNumber, after, recordingStatusUrl: recording),
-            $"{(recording is null ? "" : "Twilio's recording of the whole call, then ")}Connect/Stream to {links.StreamUrl}{(flow is null ? "" : $" for flow \"{flow}\"")}"
-            + (after is null ? "" : ", then the after-stream step (a transfer can ring a person)"), recording is not null);
+        return (StreamTwiml(links.StreamUrl!, flow, callerNumber, calledNumber, after),
+            $"Connect/Stream to {links.StreamUrl}{(flow is null ? "" : $" for flow \"{flow}\"")}"
+            + (after is null ? "" : ", then the after-stream step (a transfer can ring a person)"));
     }
 
     // The web phone's call dials our own number, so it arrives at /twiml/voice as a real inbound call.
@@ -249,11 +246,9 @@ public sealed class TwilioController : ControllerBase
             trace.WebPhone(new WebPhoneInfo(webPhone.BrowserCallSid, webPhone.CallerLabel, WebPhoneRoutes.Number));
         }
         var caller = webPhone is { CallerChosen: true } ? webPhone.CallerNumber : CallerFor(Field("From"));
-        var (twiml, what, wholeCall) = Answer(Field("To"), caller);
+        var (twiml, what) = Answer(Field("To"), caller);
         _logger.LogInformation("TWILIO [{Tag}] answered with {What}", CallTrace.Tag(callSid), what);
         trace.Reach(CallCheckpoints.Answered, what);
-        if (wholeCall)
-            trace.WholeRecordingAsked();
         RecordDecline(trace, what);
         trace.Save();
         return Content(twiml, "text/xml");
@@ -281,9 +276,7 @@ public sealed class TwilioController : ControllerBase
         trace.Reach(CallCheckpoints.Webhook, $"web phone {from}");
         trace.WebPhone(new WebPhoneInfo(callSid, choice.CallerLabel, WebPhoneRoutes.Agent));
         // the browser calls "our number": it gets that number's flow
-        var (twiml, what, wholeCall) = Answer(number, choice.CallerChosen ? choice.CallerNumber : CallerFor(from));
-        if (wholeCall)
-            trace.WholeRecordingAsked();
+        var (twiml, what) = Answer(number, choice.CallerChosen ? choice.CallerNumber : CallerFor(from));
         RecordDecline(trace, what);
         _logger.LogInformation("TWILIO [{Tag}] web phone {From} connected; answering it directly with {What}{Why}", CallTrace.Tag(callSid), from, what,
             choice.DialsNumber ? " (Twilio:PhoneNumber is not set)" : "");
@@ -343,7 +336,13 @@ public sealed class TwilioController : ControllerBase
         var callerId = string.IsNullOrWhiteSpace(target.CallerId) ? _twilio.PhoneNumber : target.CallerId;
         _logger.LogInformation("TWILIO [{Tag}] after the stream: ringing {Label} for up to {Ring} s (caller id {CallerId})", tag, target.LabelOr(note.Name), target.RingSeconds,
             string.IsNullOrWhiteSpace(callerId) ? "Twilio's default" : PhoneMask.Mask(callerId));
-        return Content(TransferDialTwiml(target.Number, callerId, target.RingSeconds, links.TransferResultUrl!), "text/xml");
+        var recording = _agent.Recording is { Enabled: true, WholeCall: true } ? links.RecordingStatusUrl : null;
+        if (recording is not null)
+        {
+            _calls.Change(callSid, r => r.WholeRecording ??= new WholeCallRecording { AskedAt = DateTimeOffset.UtcNow });
+            _logger.LogInformation("TWILIO [{Tag}] Twilio records the call from here (it is passed to a person)", tag);
+        }
+        return Content(TransferDialTwiml(target.Number, callerId, target.RingSeconds, links.TransferResultUrl!, recording), "text/xml");
     }
 
     // POST /twiml/transfer-result: the ring to the person ended (the <Dial action>). Spoken to, the satisfaction flow asks the caller whether that call gave them what they

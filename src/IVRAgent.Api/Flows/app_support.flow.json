@@ -1,0 +1,40 @@
+{
+  // THE flow behind key 5 ("app support"): a registered caller reports that an app itself does not work (it crashes, shows an error). The engine
+  // (Engine/Key5) takes the passcode, asks which app only when the caller uses more than one, asks what is wrong and how serious it is, reads it back and
+  // on a "yes" mails the support team (settings: Mail:SupportTo; the apps: Data/issues.json). No model is asked, and no client database is written.
+  // Keys 1 and 4 do not take app problems. Hot-reloaded: save it while the app runs and the NEXT call uses the new version. Format: Flows/README.md
+  "agent": "app_support",
+  "aiSees": [],
+  "title": "App support",
+  "description": "Takes a registered caller's problem with an app and mails it to the support team.",
+  "organization": "our company",
+  "knowledge": "About: The assistant is an AI that answers the phone for our company. Never say a company, organisation or product name: there is none to say.\nWhat is not known: Do not describe what the company does or sells and do not give prices, hours or an address: you do not have them. Say so.",
+  "persona": {
+    "greeting": "Hi, this is {persona}, an AI assistant. How can I help you today?",
+    "voice": "aura-2-thalia-en"
+  },
+  // the passcode is typed on the keypad; the query below only tells the call that keys are wanted (the engine checks them itself)
+  "typedAnswer": {
+    "query": "verify_passcode",
+    "argument": "passcode",
+    "saidInstead": "For your security, please do not say the passcode aloud. Type it on the keypad, then press the pound key.",
+    "say": "You're verified."
+  },
+  "endAfterMessage": true,
+  "messages": {
+    "passedOn": "I've passed your message to the team, and someone will get back to you. Goodbye."
+  },
+  "queries": [
+    {
+      "name": "verify_passcode",
+      "describe": "verifies a caller whose number is on file: only the passcode (only after the caller has typed it)",
+      "sql": "SELECT TOP (1) a.ProjectsUserId AS user_id FROM dbo.CallerAccess a WHERE a.IsActive = 1 AND (a.Realm = 'Projects' OR a.Realm = 'Sales') AND a.Last10 = RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(@callerNumber, '-', ''), ' ', ''), '(', ''), ')', ''), '+', ''), '.', ''), 10) AND @passcode = @sharedPasscode",
+      "args": [
+        { "name": "passcode", "describe": "the passcode the caller typed, digits only", "kind": "digits" }
+      ],
+      "remember": { "support_user_id": "user_id" },
+      "maxAttempts": 3,
+      "attemptGroup": "verify"
+    }
+  ]
+}

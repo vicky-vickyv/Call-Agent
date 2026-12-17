@@ -68,11 +68,14 @@ public sealed partial class CallSession
         if (text.Length == 0)
             return;
         text = _speculative?.Resolve(text) ?? text;   // the words of the early answer, if they are the same words
+        if (_brain.IsSaidSecret(text))
+            text = KeypadText.SaidAloud;   // a passcode said aloud is not written to the log or the transcript
         var bargedIn = _bargedIn;   // this turn cut the agent off while it was still going on: it is answered
         _bargedIn = false;
 
         _turnCount++;
         _lastActivityAt = Now;
+        _stillThereAsks = 0;   // they are there
         _logger.LogInformation("TURN [{Tag}] #{Turn} heard \"{Text}\" (confidence {Confidence})", _tag, _turnCount, text, turn.Confidence);
         _trace.Reach(CallCheckpoints.FirstTranscript, $"{Now} ms after the call started, confidence {turn.Confidence?.ToString("0.00") ?? "?"}");
 
@@ -91,7 +94,7 @@ public sealed partial class CallSession
         {
             Ignore(text, "the call is ending");
         }
-        else if (active is { Kind: ReplyKind.Llm, AudioStarted: false })
+        else if (active is { Kind: ReplyKind.Llm, AudioStarted: false } && !Acted(active))
         {
             // GPT has not produced anything we could have said yet: take the new words as part of the same turn
             _logger.LogInformation("TURN [{Tag}] #{Turn} joined with the previous words (no reply audio had started)", _tag, _turnCount);
@@ -126,11 +129,24 @@ public sealed partial class CallSession
         }
     }
 
+    // A reply that already did something that cannot be undone (a request or a message saved) is never dropped by joining the caller's next words to its
+    // turn: its own words (the confirmation) must be heard. Seen on the dev server, 8 Dec 2026: "Yeah." saved the demo, "book it." joined the turn, the reply
+    // that said it was booked was dropped, and the new one only heard "already submitted".
+    private static readonly HashSet<string> SavingTools = new(["submit_request", "take_message"], StringComparer.OrdinalIgnoreCase);
+
+    private static bool Acted(Reply reply)
+    {
+        if (reply.Brain is not { } brain)
+            return false;
+        var done = brain.Tools.ToArray();   // the brain adds to the list on its own thread: a copy, never an enumeration of it
+        return done.Any(t => SavingTools.Contains(t.Name) && !t.Result.Contains("\"saved\":false", StringComparison.Ordinal) && !t.Result.Contains("\"ok\":false", StringComparison.Ordinal));
+    }
+
     // Flux thinks the caller has finished but is not sure yet: ask GPT now, for the case that they have
     private void OnEagerEndOfTurn(FluxTurnInfo turn)
     {
         var text = turn.Transcript.Trim();
-        if (_speculative is null || text.Length == 0 || _goodbyeStarted)
+        if (_speculative is null || text.Length == 0 || _goodbyeStarted || _brain.IsSaidSecret(text))
             return;
         if (turn.Confidence is { } confidence && confidence < _options.MinConfidence)
             return;
@@ -138,6 +154,12 @@ public sealed partial class CallSession
         if (busy)
             return;   // the turn would be ignored (or joined): nothing to answer early. A turn that cut the agent off is answered: it may start early too
 
+        if (_brain.UsesNewEngine)
+        {
+            if (_brain.PreviewEngine(text) is { } early)
+                _speculative.Start(early.Messages, early.Tools, early.ForceTool, text);
+            return;
+        }
         var request = _brain.PreviewRequest(text);
         _speculative.Start(request.Messages, request.Tools, request.ForceTool, text);
     }
@@ -207,7 +229,7 @@ public sealed partial class CallSession
         if (!playing.Done)
         {
             if (heard.Length > 0 && playing.Kind == ReplyKind.Llm)
-                _brain.CommitReply(heard);
+                _brain.CommitReply(heard, said.Length);
             else if (heard.Length > 0)
                 _brain.AddAgentLine(heard);
         }

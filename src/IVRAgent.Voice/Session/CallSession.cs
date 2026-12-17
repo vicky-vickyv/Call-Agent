@@ -41,6 +41,7 @@ public sealed partial class CallSession
     private sealed record EndNow(string Reason) : Evt;
     private sealed record OutOfCredit(VoiceServiceException Error) : Evt;
     private sealed record Tick : Evt;
+    private sealed record MenuKeyReady(string Key, FlowMenu Menu, int Generation) : Evt;   // a menu key that waited for the number to be looked up
 
     private enum ReplyKind { Greeting, Llm, Goodbye, Fallback, Menu }
 
@@ -69,6 +70,7 @@ public sealed partial class CallSession
         public string ReplyText = "";
         public volatile string SentText = "";               // the sentences handed to the voice so far (a reply cut off keeps them in the transcript)
         public SpeakResult? Result;
+        public bool FromCache;                              // its audio was kept from an earlier call: nothing was asked of the voice
         public Task? Task { get; set; }
     }
 
@@ -104,6 +106,7 @@ public sealed partial class CallSession
     private bool _goodbyeStarted;
     private string? _endReason;
     private long _lastActivityAt;
+    private int _stillThereAsks;      // how often a quiet caller has been asked whether they are there, since they were last heard
     private readonly TaskCompletionSource _callerAudio = new(TaskCreationOptions.RunContinuationsAsynchronously);   // the caller's first audio arrived: their side of the line is open
     private bool _personalGreeting;   // the greeting names the caller: its text stays out of the log
     private bool _bargedIn;           // the caller's speech has just stopped the agent: the end of that turn is answered (not ignored as the agent's echo)
@@ -132,6 +135,9 @@ public sealed partial class CallSession
         _trace = trace ?? CallTrace.Off;   // the call's record: checkpoints, transcript, collected data
         _recorder = recorder;              // the call's recording (null: not recorded)
         _speculative = speculative;        // starts GPT's answer when Flux thinks the turn is over (null: never early)
+        if (speculative is not null)       // one that is thrown away is still paid for: it goes into the call's record, and so into its cost
+            speculative.ThrownAway = used => _trace.Step(new StepLogEntry(_generation, "llm_request", Now, 0, "an early answer that was thrown away",
+                PromptTokens: used.Prompt, CachedTokens: used.Cached, CompletionTokens: used.Completion, Model: used.Model));
         _keypad = new KeypadInput(options.KeypadPauseMs);   // the keys the caller presses, collected into entries
         _brain.KeytermsLearned += _flux.SetKeyterms;        // the names in the caller's own data (their projects) reach the ears once the caller is verified
     }
@@ -238,6 +244,7 @@ public sealed partial class CallSession
                     try { await task; } catch { /* already reported */ }
             await _flux.DisposeAsync();
             await _aura.DisposeAsync();
+            _brain.DiscardFlows();   // the record is saved and no reply is running: nothing any flow held is kept
 
             _logger.LogInformation(
                 "CALL [{Tag}] ended: {Reason} | {Seconds:0.0} s, caller turns {Turns} ({Ignored} ignored while the agent spoke), audio in {FramesIn} frames / {BytesIn} bytes, out {FramesOut} frames / {BytesOut} bytes",
@@ -400,6 +407,10 @@ public sealed partial class CallSession
             case FromFlux f: OnTurn(f.Turn); break;
             case ReplyFinished r: OnReplyFinished(r.Reply, r.Error); break;
             case Tick: OnTick(); break;
+            case MenuKeyReady k:
+                if (k.Generation == _generation)   // nothing else has answered meanwhile (a second press, the caller speaking)
+                    OnMenuKey(k.Key, k.Menu, waited: true);
+                break;
             case EndNow e: End(e.Reason); break;
             case OutOfCredit c: DeclineForCredit(c.Error); break;
             case FluxEnded f: End($"speech recognition ended: {f.Reason}"); break;

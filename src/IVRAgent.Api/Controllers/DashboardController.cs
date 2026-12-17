@@ -168,6 +168,13 @@ public sealed class DashboardController : ControllerBase
     public async Task<IActionResult> Leads(CancellationToken ct) =>
         Ok(await _dashboard.GetLeadsAsync(ct));
 
+    // GET /api/dashboard/lead-board?from=&to= -> one customer per full phone number, with every qualifying request.
+    // A customer is included when any qualifying call falls in the range. Older requests for that customer are included too.
+    [HttpGet("lead-board")]
+    [RequiresPermission(Permissions.PageLeads)]
+    public async Task<IActionResult> LeadBoard([FromQuery] DateTimeOffset? from = null, [FromQuery] DateTimeOffset? to = null, CancellationToken ct = default) =>
+        Ok(await _dashboard.GetLeadBoardAsync(from, to, ct));
+
     // POST /api/dashboard/leads/{callSid} { status } -> the saved row. status is new, contacted, or done.
     [HttpPost("leads/{callSid}")]
     [RequiresPermission(Permissions.PageLeads)]

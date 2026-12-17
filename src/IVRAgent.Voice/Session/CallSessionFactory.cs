@@ -38,8 +38,11 @@ public sealed class CallSessionFactory
 
     public CallSessionFactory(IFluxSocketFactory fluxSockets, IAuraSocketFactory auraSockets, IChatStreamer chat, ISubmissionStore submissions,
         IFlowLookup flows, CallStore calls, RecordingStore recordings, IOptions<DeepgramOptions> deepgram, IOptions<AgentOptions> agent, ILoggerFactory logs,
-        IDataAccess data, ServiceCredit credit, TransferNotes transfers, IMeetingScheduler? scheduler = null, SpeechCache? speechCache = null)
+        IDataAccess data, ServiceCredit credit, TransferNotes transfers, IMeetingScheduler? scheduler = null, SpeechCache? speechCache = null, Reports.ReportMail? reportMail = null,
+        Issues.IssueDesk? issueDesk = null)
     {
+        _reportMail = reportMail;
+        _issueDesk = issueDesk;
         _speechCache = speechCache;
         _scheduler = scheduler;
         _transfers = transfers;
@@ -56,6 +59,9 @@ public sealed class CallSessionFactory
         _agent = agent;
         _logs = logs;
     }
+
+    private readonly Reports.ReportMail? _reportMail;
+    private readonly Issues.IssueDesk? _issueDesk;
 
     public async Task<string> RunAsync(IStreamSocket socket, CancellationToken ct)
     {
@@ -116,8 +122,10 @@ public sealed class CallSessionFactory
         {
             SharedPasscode = _agent.Value.Passcode,                 // @sharedPasscode, for the verifying queries only
             RecognizeFrom = _agent.Value.RecognizeNumberFrom,     // which client databases the number is checked in
+            RecognitionTries = _agent.Value.RecognitionTries,
+            RecognitionTryMs = _agent.Value.RecognitionTryMs,
         };
-        var brain = new ConversationBrain(chat, _submissions, _flows, _agent.Value, flow, tag, start.CallSid, _logs.CreateLogger<ConversationBrain>(), _data, context, _scheduler);
+        var brain = new ConversationBrain(chat, _submissions, _flows, _agent.Value, flow, tag, start.CallSid, _logs.CreateLogger<ConversationBrain>(), _data, context, _scheduler) { ReportMail = _reportMail, IssueDesk = _issueDesk };
         brain.StartRecognition(ct);   // is the number that called on file? Answered while the greeting is spoken
         var session = new CallSession(start, tag, socket, flux, aura, brain, _agent.Value, _logs.CreateLogger<CallSession>(), trace, recorder, chat, _credit, _transfers, _speechCache);
         return await session.RunAsync(ct);

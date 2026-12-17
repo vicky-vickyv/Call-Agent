@@ -1,9 +1,10 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using IVRAgent.Application.Options;
 using IVRAgent.Application.Abstractions;
+using IVRAgent.Application.Dashboard;
 
 namespace IVRAgent.Voice.Calls;
 
@@ -24,9 +25,10 @@ public sealed class AnalysisStage : IPostCallStage
     private readonly PostCallJobs _jobs;
     private readonly IDataAccess _data;
     private readonly PostCallAnalysisOptions _options;
+    private readonly ILeadCapture? _leads;
     private readonly ILogger<AnalysisStage> _logger;
 
-    public AnalysisStage(CallStore calls, RecordingStore recordings, CallReviewer reviewer, PostCallInstructionsFile instructions, ReviewGate gate, PostCallJobs jobs, IDataAccess data, IOptions<AgentOptions> options, ILogger<AnalysisStage> logger)
+    public AnalysisStage(CallStore calls, RecordingStore recordings, CallReviewer reviewer, PostCallInstructionsFile instructions, ReviewGate gate, PostCallJobs jobs, IDataAccess data, IOptions<AgentOptions> options, ILogger<AnalysisStage> logger, ILeadCapture? leads = null)
     {
         _calls = calls;
         _recordings = recordings;
@@ -37,10 +39,13 @@ public sealed class AnalysisStage : IPostCallStage
         _jobs = jobs;
         _data = data;
         _options = options.Value.PostCall.Analysis;
+        _leads = leads;
         _logger = logger;
     }
 
     public string Name => PostCallStageNames.Analysis;
+
+    public string? Next => PostCallStageNames.TwilioPrice;
 
     // On when switched on and a plain table name is set; otherwise the worker does not make this stage's job
     public bool Enabled => _options.Enabled && SqlGuard.IsTableName(_options.Table);
@@ -54,7 +59,10 @@ public sealed class AnalysisStage : IPostCallStage
             return Skipped("the review is switched off or has no table (Agent:PostCall:Analysis)");
 
         if (await ExistsAsync(sid, tag, ct) == true)
+        {
+            await SyncLeadAsync(sid, ct);
             return Skipped("the call already has a review");
+        }
 
         var saved = _calls.ReadSaved(sid);
         if (saved.Record is not { } record)
@@ -91,17 +99,35 @@ public sealed class AnalysisStage : IPostCallStage
         if (!insert.Ok)
         {
             if (await ExistsAsync(sid, tag, ct) == true)
+            {
+                await SyncLeadAsync(sid, ct);
                 return Skipped("the call already has a review");   // another run saved it between the look and the insert
+            }
             throw new InvalidOperationException("the review could not be saved: " + insert.Error);
         }
 
         _logger.LogInformation("POSTCALL [{Tag}] analysis saved: {Status}, cost {Cost} USD, {Ms} ms", tag, review.Status, review.CostUsd?.ToString(Inv) ?? "?", review.LatencyMs);
+        await SyncLeadAsync(sid, ct);
         var result = new JsonObject
         {
             ["v"] = 1, ["status"] = review.Status, ["promptVersion"] = review.PromptVersion, ["model"] = review.Model, ["costUsd"] = review.CostUsd, ["issues"] = inserts.Count - 1, ["secondTranscript"] = second is not null,
             ["tokens"] = new JsonObject { ["in"] = review.PromptTokens, ["cached"] = review.CachedTokens, ["out"] = review.CompletionTokens }, ["ms"] = review.LatencyMs,
         };
         return PostCallStageResult.Done(result.ToJsonString(Compact));
+    }
+
+    private async Task SyncLeadAsync(string sid, CancellationToken ct)
+    {
+        if (_leads is not { Enabled: true })
+            return;
+        try
+        {
+            await _leads.SyncCallAsync(sid, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "POSTCALL [{Tag}] the lead was not updated", CallTrace.Tag(sid));
+        }
     }
 
     private CallMeasures? MeasureRecording(CallRecord record, string tag)

@@ -133,7 +133,7 @@ one (each is a tool) and gives values; the application checks every value, binds
 * **What the application adds to a result:** `total_rows` (the `total` column: how many in all), `ratios` (`{ "pct_started": { "part": "started", "of": "equipment", "percent": true } }`),
   `compare` (two arguments and the column that names a row: the difference of every figure), `named` (`{ "project": "project_names" }`: a value in none of those names is not theirs; the
   result says so and gives the names they have), dates and months in words. Nothing is summed over the rows shown: totals are the template's own SQL.
-* `looked_for` is in every result (what the rows are about: the values given, or "all of theirs"). `"show": 3`: a list gives the model at most that many rows, different ones, as examples. `"split": "query"`: how
+* `looked_for` is in every result (what the rows are about: the values given, or "all of theirs"). `"show": 3`: a list gives the model at most that many rows, different ones, as examples. With `"showNext": true` the rows are paged by their different names (first column): the model gets `show` of them, and when its last question offered the others and the caller agrees ("yes", "next", "tell me the others"), the application gives the next ones with no new lookup and no model choice (wording: policy templateNext*); `maxRows` may then be up to 5000. `"split": "query"`: how
   all its matches are split (a query with `"offer": false`, run with the same values), so the examples are not taken for the whole. `compare.sum`: the columns
   that may be added up (two projects `together`). `lean.messagesWhen`: when a message for the team may be taken (`["!verified"]`).
 * **The caller's word and the data's name** (`NameMatch`): an argument with `"names": "equipment_categories"` takes the caller's own word; the application finds the name(s) of that list query it stands for
@@ -195,16 +195,18 @@ request has been saved the call cannot move to another flow.
   on file) or have the system say a line (`say`, followed by the new flow's first question when it collects details, with no model call). Without `flow`: `ask` or `say` alone.
   **`sayKnown`** is the same line for a caller the number is on file for: `[optional parts]` and `{known_first_name}`-style placeholders (any `know` key of a query) filled from what the call knows;
   `say` is for everyone else. Key 1 of the shipped flow uses both, so the passcode question costs no model request.
+  **A choice that is SAID** instead of pressed (the model hands off to a flow a menu option leads to) gets that option's own line, as the whole reply with no second
+  request, when the new flow has a `typedAnswer` not yet passed and no required detail still missing; the hand-off's `say` is then not used. Otherwise the hand-off goes on as usual.
   **`typedAnswer`** (a flow-level setting): `{ "query": "verify_passcode", "argument": "passcode", "say": "..." }`. Keys typed alone (digits only) while the caller is not yet verified run that verifying query
   with the keys as the argument, in the system, and when it verifies the caller hears `say` at once (no request to the model, first audio about 0.4 s after the last key). `say` may use `{name}`
   (known or remembered), `{query.column}` (first row of a lookup fetched with `onVerified`), `{query.column:one|many}` (the number with its noun: "1 project", "4 projects") and `[optional parts]`.
   A wrong entry costs a try as usual and the model words the answer, in one request, from the result it is handed; a line that cannot be filled, a locked check, an unknown number or an
-  already verified caller leave the entry to the model. A spoken passcode always goes through the model. Checked at load time.
+  already verified caller leave the entry to the model. Checked at load time. **`saidInstead`** (optional): the answer is taken from the keypad only. A caller who says it (as many digits as `Agent:PasscodeLength`, fewer than 10) hears this line with no model request, the words are replaced before the model, the log and the transcript see them, and the verifying query refuses a value that was not typed. The audio recording still holds what was said. Without it a spoken answer goes through the model.
   A key stops the agent when it is speaking (`Agent:KeypadInterrupts`). What is kept across a switch: the call's lookups (a recognised number, a verified company).
   `GET /api/setup/flows` shows each flow's menu. The shipped `front_desk` flow (the default) is only a menu and two hand-offs: key 1 / "my project details" goes to
   `tracking_desk`, key 2 / "I want a demo" to `demo_request` (a demo REQUEST: the team confirms the time; saved as a row of `dbo.Meeting`, kind `demo`; the call-back flow saves kind `bd_callback`).
 * **Greeting a caller the call recognised** (`persona.greetingKnown`): a list of greetings, best first, that can use the values a recognising query found (`"know"`):
-  `"greetingKnown": [ "Hi {known_first_name} from {known_company_name}, I'm Ava.", "Hi, thanks for calling, {known_company_name}. I'm Ava." ]`. The first one whose values are ALL
+  `"greetingKnown": [ "Hi {known_first_name} from {known_company_name}, I'm Nova.", "Hi, thanks for calling, {known_company_name}. I'm Nova." ]`. The first one whose values are ALL
   known is spoken, so a company's main number (no first name) skips the first; a number that is not on file, a call with no number, a slow lookup (`Agent:RecognitionWaitMs`,
   1500) or a database that is down gets the plain `greeting`. The lookup starts with the call, so the flow the call STARTS in needs the query (`front_desk` has it); what it finds
   stays known in every flow the caller is sent to. Checked at load: only values a query of the flow finds, and the claim guard. The log says `greeting for a known caller`, never the

@@ -201,30 +201,8 @@ public sealed class FlowStore : IFlowLookup, IDisposable
             return null;
         }
 
-        // a longer text can live in a file next to the flow
-        if (!string.IsNullOrWhiteSpace(flow.KnowledgeFile))
-        {
-            var folder = Path.GetFullPath(_folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var full = Path.GetFullPath(Path.Combine(_folder, flow.KnowledgeFile));
-            if (!full.StartsWith(folder, StringComparison.OrdinalIgnoreCase))
-                errors.Add($"knowledgeFile \"{flow.KnowledgeFile}\" must be inside the Flows folder");
-            else if (!File.Exists(full))
-                errors.Add($"knowledgeFile \"{flow.KnowledgeFile}\" does not exist");
-            else
-            {
-                try
-                {
-                    flow.Knowledge = $"{flow.Knowledge}\n{File.ReadAllText(full)}".Trim();
-                }
-                catch (IOException ex)
-                {
-                    errors.Add($"knowledgeFile \"{flow.KnowledgeFile}\" cannot be read right now: {ex.Message}");
-                }
-            }
-        }
-
         if (string.IsNullOrWhiteSpace(flow.Knowledge) && errors.Count == 0)
-            errors.Add("there is no information: write it in \"knowledge\" or \"knowledgeFile\" (the agent says nothing beyond it)");
+            errors.Add("there is no information: write it in \"knowledge\" (the agent says nothing beyond it)");
 
         errors.AddRange(FlowValidator.Validate(flow, file[..^Suffix.Length]));
         var distinct = errors.Distinct().ToList();

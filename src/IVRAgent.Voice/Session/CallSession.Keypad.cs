@@ -32,6 +32,7 @@ public sealed partial class CallSession
             return;
         }
         _lastActivityAt = Now;
+        _stillThereAsks = 0;
         _speculative?.Cancel("a key was pressed");   // an early answer was made for words that are no longer the whole turn
         var entry = _keypad.Press(key, Now);
         _logger.LogInformation("KEYPAD [{Tag}] a key was pressed ({Waiting} in this entry, {Total} in the call)", _tag, _keypad.Waiting, _keypad.Pressed);
@@ -102,8 +103,30 @@ public sealed partial class CallSession
     }
 
     // A key of the flow's menu. Menu keys are not secret, so they are logged as they are. Like typed text, a menu key stops the agent when it speaks.
-    private void OnMenuKey(string key, FlowMenu menu)
+    private void OnMenuKey(string key, FlowMenu menu, bool waited = false)
     {
+        // The key's line depends on whether the number is on file (sayKnown): pressed while that is still being looked up (a slow database, a retry),
+        // it is answered when the lookup ends, or after Agent:ReplyRecognitionWaitMs with what is known by then
+        if (!waited && !_goodbyeStarted && !_brain.RecognitionOver && menu.Options.FirstOrDefault(o => o.Key == key) is { SayKnown.Length: > 0 })
+        {
+            _logger.LogInformation("KEYPAD [{Tag}] pressed {Key} while the number is still being looked up: answered when that ends", _tag, key);
+            _lastActivityAt = Now;
+            var generation = _generation;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _brain.WaitForRecognitionAsync(TimeSpan.FromMilliseconds(_options.ReplyRecognitionWaitMs), _ct);
+                    Post(new MenuKeyReady(key, menu, generation));
+                }
+                catch (OperationCanceledException)
+                {
+                    // the call is over
+                }
+            });
+            return;
+        }
+
         _turnCount++;
         _lastActivityAt = Now;
         var option = menu.Options.FirstOrDefault(o => o.Key == key);

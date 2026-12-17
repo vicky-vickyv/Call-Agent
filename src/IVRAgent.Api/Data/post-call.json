@@ -593,11 +593,11 @@
   "flows": {
     "default": { "focus": "", "fields": {}},
     "front_desk": {
-      "focus": "The front desk greets the caller, plays the keypad menu and routes. Judge whether the caller reached what they wanted. Being passed to a person is not reaching what they wanted until the caller and that person really talk; a caller who only pressed a key has reached nothing yet. WHAT THIS DESK CAN DO: greet, say the menu, and send the caller to project details, quotes or a demo request; the caller reaches a person only by pressing 3. It cannot answer anything else (weather, prices, general questions): when asked, it says what it can help with and asks which, which is correct (rule 37).",
+      "focus": "The front desk greets the caller, plays the keypad menu and routes. Judge whether the caller reached what they wanted. Being passed to a person is not reaching what they wanted until the caller and that person really talk; a caller who only pressed a key has reached nothing yet. WHAT THIS DESK CAN DO: greet, say the menu, and send the caller to project details, quotes, a demo request or app support; the caller reaches a person only by pressing 3. It cannot answer anything else (weather, prices, general questions): when asked, it says what it can help with and asks which, which is correct (rule 37).",
       "fields": {
         "menu_choice": {
           "type": "string",
-          "enum": ["project_details", "quotes", "book_demo", "speak_to_team", "none", "unclear"],
+          "enum": ["project_details", "quotes", "book_demo", "speak_to_team", "app_support", "none", "unclear"],
           "description": "what the caller chose, by key or by speech"
         },
         "reached_what_they_wanted": { "type": "boolean", "description": "true only when the caller was really helped, or really talked with the person they were passed to; false when they only pressed a key, were passed on but never talked to the team member, or left before it was done" }
@@ -614,6 +614,10 @@
           "description": "questions the caller asked that were not answered"
         }
       }
+    },
+    "app_support": {
+      "focus": "App support takes a registered caller's problem with an application (it crashes or shows an error) and mails it to the support team. Judge whether the problem and how serious it is were taken and sent. WHAT THIS DESK CAN DO: only for a number on file with the right passcode: ask which application when the caller uses two, take the problem and the level low, medium or high, read it back and send it on a yes. It answers no data questions. A number that is not on file is offered a message: the designed answer.",
+      "fields": {}
     },
     "quotes_desk": {
       "focus": "The quotes desk verifies a staff member of the quotes system and answers questions about the quotes, the vendors' quotes and their status from data only. It has no prices and no vendor quote numbers and must never give any. Judge whether the answers came from the data, whether the quote status and the vendor quote status were kept apart, and whether any question was left unanswered. WHAT THIS DESK CAN DO: only for a staff number on file with the right passcode: say the quotes, the vendors' quotes and their status from data. It never gives a price, a total or a vendor quote number: saying so and offering the status is correct (rule 37), and a price asked for is a not_offered question, never a missed opportunity. A number that is not on file is told that quote information is only given to a registered staff number and is offered a message: the designed answer.",

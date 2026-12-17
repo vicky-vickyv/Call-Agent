@@ -124,7 +124,8 @@ public sealed class RecordingStore
     // failed or could not be placed, while the call is still being recorded, and when Agent:Recording:KeepOwnWhenWhole is on.
     public RecordingDeleteResult DropOwnWhenWholeKept(CallRecord? record, string callSid)
     {
-        if (_options.KeepOwnWhenWhole || record?.WholeRecording is not { Status: WholeCallRecording.Downloaded, OffsetMs: not null } || FindWholeFile(callSid) is null || IsRecording(callSid))
+        // Twilio's started partway through the call (it records from the transfer): ours is the only one of what came before, so it is kept
+        if (_options.KeepOwnWhenWhole || record?.WholeRecording is not { Status: WholeCallRecording.Downloaded, OffsetMs: >= -2000 } || FindWholeFile(callSid) is null || IsRecording(callSid))
             return new RecordingDeleteResult(0, null);
         var result = Delete(callSid);
         if (result.Deleted > 0)

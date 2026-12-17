@@ -560,8 +560,19 @@ tbody tr.rowin{animation:rowin .45s var(--ease) both;animation-delay:calc(var(--
 .kc b{font-size:var(--fs-body);font-weight:700}
 .kc p{margin:8px 0 12px;font-size:var(--fs-sub);color:var(--ink-2);line-height:1.5}
 .kc .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:var(--fs-sub);color:var(--muted)}
+.kc .meta+.meta{margin-top:6px}
 .kc .meta span{display:inline-flex;align-items:center;gap:5px}
 .kc .meta svg{width:14px;height:14px}
+.kc .kt+.meta{margin-top:8px}
+.kc .rh{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.kc .rh-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;margin:0;padding:0;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:var(--fs-sub);font-weight:600;cursor:pointer;text-align:left}
+.kc .rh-btn svg{width:14px;height:14px;transition:transform .2s var(--ease)}
+.kc .rh-btn[aria-expanded="true"] svg{transform:rotate(90deg)}
+.kc .rh-panel[hidden]{display:none}
+.kc .hist{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);cursor:pointer}
+.kc .rh-panel .hist:first-child{border-top:0;padding-top:0}
+.kc .hist p{margin:0 0 8px}
+.kc .sid{font-family:ui-monospace,Consolas,monospace;font-size:12px}
 
 /* pipeline stages */
 .stages{display:grid;grid-template-columns:var(--cols,1fr auto 1fr auto 1fr);align-items:stretch;gap:10px}

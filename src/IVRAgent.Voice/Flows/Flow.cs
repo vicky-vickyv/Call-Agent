@@ -32,6 +32,9 @@ public sealed class FlowField
     // The time of a meeting: this detail is set only by the system query check_slot, when the application accepts the day and time (a free time on the calendar, inside the hours);
     // the model cannot save it (it would be a time nobody checked), and it is read back to the caller like the others.
     public bool Slot { get; set; }
+
+    // Said instead of the whole read-back when this detail changed after it: a sentence with {field} placeholders ("So we'll call you on {phone}."). Empty: everything is read again
+    public string? ReadBackChanged { get; set; }
 }
 
 // The queries the application answers itself (FlowQuery.System)
@@ -218,13 +221,17 @@ public sealed class FlowQuery
     // the model says it and not the number of rows it sees.
     public string? Total { get; set; }
 
-    // The lean mode (a template): figures the APPLICATION works out from a row, so the model never does a sum: "ratios": { "pct_started": { "part": "started", "of":
-    // "equipment", "percent": true } }. Each is added to every row.
-    public Dictionary<string, FlowRatio> Ratios { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // The lean mode: the rows are one per own thing of this argument ("everyOne": "project", an argument in "named"). When the caller gave none of them, every one they
+    // have is in the rows: one with no row gets a row with 0 in each figure. Seen 3 Dec 2026: "level one in each project" left out the project that has none.
+    public string? EveryOne { get; set; }
 
-    // The lean mode: two arguments that name the two things the caller compares, and the column that names each row: "compare": { "args": ["project", "project2"],
-    // "column": "project" }. When both are given and two rows come back, the result has the difference of every number column (the first minus the second).
-    public FlowCompare? Compare { get; set; }
+    // The lean mode: each row in words, made by the application and given as "say": {column}, or {column:many|one|zero} where # in "many" is the value.
+    // [column: text] is said only when that column's figure is above 0. Seen 3 Dec 2026: "tell me about Riverbend" left out the pieces started and not started,
+    // 3 times in 3, though the row had them.
+    public string? SayRow { get; set; }
+
+    // What this lookup does NOT cover, given to the model with its result ("limitations")
+    public string? Limitations { get; set; }
 
     // The lean mode: an argument that names one of the caller's OWN things, and the query that lists them all in its first column: "named": { "project": "project_names" }.
     // A value that is in none of those names is not theirs: the result says so (not_theirs) and gives the names they have (their_choices). Without it an empty result
@@ -238,6 +245,10 @@ public sealed class FlowQuery
     // The lean mode: a LIST's rows are only examples, so the model is given at most this many of them (the total is always given). Seen in the bank: given 10 of 270 rows, all of one
     // project, it said that project "has 10 of them". 0: all the rows the template gave.
     public int Show { get; set; }
+
+    // The lean mode: the column that tells one row from another of the same name (a piece's tag). Rows that share a name carry it as "detail", and so does a single piece, so it is
+    // said with its name and not as only the shared name (9 Dec 2026).
+    public string? Identifies { get; set; }
 
     // The lean mode: a query of the flow (its arguments are among this one's, not offered to the model) that says how a LIST's matches are split, run with the same values: its rows
     // come with the list as "split". Seen in the bank: all 462 matches were in one project, the three examples said so, and the agent added another project itself.
@@ -256,54 +267,6 @@ public sealed class FlowQuery
     // The lean mode: false = not offered to the model as a tool (a list only the prompt and "named" use)
     public bool Offer { get; set; } = true;
 
-    // A list lookup that gives GROUPS instead of names when too many match (FlowGroups): the caller's next turn may pick one, and the application then runs this lookup
-    // again with that group's values (ListFollowUps, ConversationBrain.ListFollowUps.cs)
-    public FlowGroups? Groups { get; set; }
-
-    // A lookup that gives the NEXT batch of a ranked list another query gave (FlowPages): when the agent has just said part of that list and the caller asks for more,
-    // the application runs it from the rank after the last one said (ListFollowUps, ConversationBrain.ListFollowUps.cs)
-    public FlowPages? Pages { get; set; }
-}
-
-public sealed class FlowRatio
-{
-    public string Part { get; set; } = "";
-    public string Of { get; set; } = "";
-    public bool Percent { get; set; }
-}
-
-public sealed class FlowCompare
-{
-    public List<string> Args { get; set; } = [];
-    public string Column { get; set; } = "";
-
-    // The columns that may be added up over the rows (plain counts: not a number of different kinds, which the rows may share): with every row here, the result also has them together
-    public List<string> Sum { get; set; } = [];
-}
-
-// "groups": { "column": "kind", "value": "group" }: the rows whose column holds that value are groups to choose from. Their other columns that are also arguments of
-// the lookup (a project, a category) are what a pick fills in.
-public sealed class FlowGroups
-{
-    public string Column { get; set; } = "";
-    public string Value { get; set; } = "";
-}
-
-// "pages": { "list": "equipment_by_category", "rank": "rank", "name": "category", "from": "from_rank", "scope": "project", "allScope": "all projects", "count": "kinds" }
-//   list      the query whose rows are the ranked list (and this lookup's own earlier answers continue it)
-//   rank      the column with each row's rank (1 = the largest); name: the column the agent says aloud
-//   from      this lookup's argument for the first rank of the next batch
-//   scope     optional: a column (and argument of this lookup) the list is per (a project); allScope: its value for everything together (that one passes no scope)
-//   count     optional: the column of how many there are in all, on the scope's total row (paging stops after it)
-public sealed class FlowPages
-{
-    public string List { get; set; } = "";
-    public string Rank { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string From { get; set; } = "";
-    public string? Scope { get; set; }
-    public string? AllScope { get; set; }
-    public string? Count { get; set; }
 }
 
 public sealed class FlowQueryArg
@@ -329,6 +292,7 @@ public sealed class FlowQueryArg
     public int? Max { get; set; }
     public int Words { get; set; }
     public bool Since { get; set; }
+    public bool System { get; set; }   // set by the application only: it is not offered to the model
 
     //   "names": "equipment_categories"   one of the names that list query of the flow gives (its first column), however the caller says it: the application finds the name(s)
     //                                     (NameMatch) and the SQL gets them between bars, "|One name|Another|" ("" when not given): CHARINDEX('|' + column + '|', @name) > 0
@@ -414,21 +378,9 @@ public sealed class FlowTypedAnswer
     public string Query { get; set; } = "";
     public string Argument { get; set; } = "";
     public string Say { get; set; } = "";
-}
-
-// Rules of a flow that are in the prompt only while their conditions hold (see Flow.RuleSets)
-public sealed class FlowRuleSet
-{
-    public List<string> When { get; set; } = [];
-    public List<string> Rules { get; set; } = [];
-}
-
-// The questions the system adds to the end of a model reply that is a statement (the model leaves the question out now and then, whatever its rules say).
-// "when": a value a verifying query remembers (company_id): the questions are added only once the caller is verified, never to a refusal. Said in turn, one per reply.
-public sealed class FlowFollowUp
-{
-    public string When { get; set; } = "";
-    public List<string> Lines { get; set; } = [];
+    // Set: the answer is taken from the keypad ONLY. A caller who SAYS it hears this line instead (no request to the model), the words are not kept,
+    // and the verifying query never runs with a value that was not typed. Empty: it may be said too.
+    public string? SaidInstead { get; set; }
 }
 
 public sealed class FlowMenuOption
@@ -478,6 +430,10 @@ public sealed class Flow
 {
     // The flow's name: also how hand-offs and settings refer to it. Lower case letters, digits, _ and -.
     public string Agent { get; set; } = "";
+
+    // The identity values (known by the number, or remembered by a verification) this flow's MODEL may read, by name: "aiSees": ["known_first_name"].
+    // Every other value reaches the model only as "yes" (it is there), never as itself; queries and saves get the real value from the application.
+    public List<string> AiSees { get; set; } = [];
     public string Description { get; set; } = "";
 
     // The name people see for this flow on the dashboard ("Project details"); the file's name (tracking_desk) is only for the system. Null: the name, written out.
@@ -488,10 +444,9 @@ public sealed class Flow
 
     public FlowPersona Persona { get; set; } = new();
 
-    // What the agent may say about the company. Either here or, for a longer text, in a file next to the flow.
+    // What the agent may say about the company.
     // The agent says nothing about the company beyond this.
     public string Knowledge { get; set; } = "";
-    public string? KnowledgeFile { get; set; }
 
     public FlowCapabilities Capabilities { get; set; } = new();
 
@@ -499,9 +454,6 @@ public sealed class Flow
     public List<FlowField> Fields { get; set; } = [];
     public FlowCompletion Completion { get; set; } = new();
     public List<FlowHandoff> Handoffs { get; set; } = [];
-
-    // A reply of the model that does not end with a question gets one of these added by the system, so the conversation goes on (null: nothing is added)
-    public FlowFollowUp? FollowUp { get; set; }
 
     // The keypad menu spoken after the greeting (null: none, and every entry of keys is typed text)
     public FlowMenu? Menu { get; set; }
@@ -512,31 +464,11 @@ public sealed class Flow
     // Extra rules of conduct and tone, one sentence each
     public List<string> Rules { get; set; } = [];
 
-    // Rules that hold only in some states of the call, by the prompt's condition names (Policy.PromptPolicy.Conditions; "!" = must not hold):
-    //   "ruleSets": [ { "when": ["!hasRemembered"], "rules": ["how to verify the caller ..."] }, { "when": ["hasRemembered"], "rules": ["how to answer ..."] } ]
-    // "hasRemembered" holds once a verifying lookup verified the caller. The model only reads the rules of the state the call is in: the passcode rules
-    // go once the caller is verified, and the rules for answering are not there before.
-    public List<FlowRuleSet> RuleSets { get; set; } = [];
-
-    // Every rule of the flow, whatever the state (for checks and reviews)
-    [System.Text.Json.Serialization.JsonIgnore]
-    public IEnumerable<string> AllRules => Rules.Concat(RuleSets.SelectMany(s => s.Rules));
-
     public FlowLimits Limits { get; set; } = new();
 
     // Things the agent can look up in a database (see FlowQuery). Used in the "structured" reply mode.
     public List<FlowQuery> Queries { get; set; } = [];
 
-    // How this flow's replies are made, when it is not the Agent:ReplyMode of the settings. "lean" (FlowLean): the flow's own short prompt, the whole conversation
-    // and its queries as tools (each one a template WE wrote: the model names it and gives the values of its arguments, never any SQL), plus the standard tools;
-    // the model writes plain text. Null: the settings' mode.
-    public string? ReplyMode { get; set; }
-
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsLean => string.Equals(ReplyMode?.Trim(), FlowLean.Mode, StringComparison.OrdinalIgnoreCase);
-
-    // The "lean" mode's prompt and limits (FlowLean); used only when ReplyMode is "lean"
-    public FlowLean? Lean { get; set; }
 
 
     // The few fixed sentences of the application, in this flow's own words (each is optional; the plain default is used otherwise):
@@ -603,44 +535,6 @@ public sealed class Flow
 
     private static string? WithName(string? text, string name) => text?.Replace("{persona}", name, StringComparison.OrdinalIgnoreCase);
 
-}
-
-// The "lean" reply mode (Flow.ReplyMode = "lean"): the model gets the flow's own short prompt, the whole conversation (with its tool calls and their results) and the
-// flow's queries as tools. Each query is a TEMPLATE we wrote: the model only names one and gives the values of its arguments (checked: a choice, a number in range,
-// a few words, a period); the values are SQL parameters, never SQL text. The owner's rule of 26 Nov 2026: the AI never writes or assembles a query.
-//   "lean": {
-//     "prompt": [ { "lines": ["You are {persona} ..."] }, { "when": ["!verified"], "lines": ["..."] }, { "when": ["verified"], "lines": ["THEIR PROJECTS: {rows:project_names}"] } ],
-//     "verified": "what the model is told with a verification that succeeded",
-//     "maxRounds": 4
-//   }
-// A line's {placeholders}: {persona}, {organization}, {today}, a value the call knows or a verification remembered ({known_first_name}), and {rows:name} / {count:name}:
-// the rows of a query the verification fetched (onVerified), one row per item. A part whose "when" does not hold is left out. The conditions: known (the number is on
-// file), verified (a verifying query verified the caller), locked (the verification is closed after too many wrong tries); "!" = must not hold.
-public sealed class FlowLean
-{
-    public const string Mode = "lean";
-    public static readonly IReadOnlyList<string> Conditions = ["known", "verified", "locked"];
-
-    public List<FlowPromptPart> Prompt { get; set; } = [];
-
-    // Given to the model with a verification that succeeded (beside the overview line, when the flow has a typedAnswer). Null: the policy's lookupVerified.
-    public string? Verified { get; set; }
-
-    // When a message for the team may be taken (the conditions above, all of them); empty: always. "messagesWhen": ["!verified"]: a caller who cannot be helped here may leave
-    // one, a verified caller is told what cannot be done instead (seen in the bank: "delete the open issue" was passed on as a message, which ended the call).
-    public List<string> MessagesWhen { get; set; } = [];
-
-    // Tool rounds of one reply before the model must answer without tools (the Python test: 4)
-    public int MaxRounds { get; set; } = 4;
-
-    // The conversation kept for the model, in messages (a tool call and its result count as messages). 0: no limit. Older ones go first, from a caller's turn on.
-    public int MaxMessages { get; set; } = 400;
-}
-
-public sealed class FlowPromptPart
-{
-    public List<string> When { get; set; } = [];
-    public List<string> Lines { get; set; } = [];
 }
 
 // "{name}" in a line of a flow becomes what the caller said

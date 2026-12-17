@@ -17,10 +17,12 @@ public sealed partial class ConversationBrain
     // trusted: the application's own line that a time is on the calendar (said only after the calendar accepted it): the claim guard, which refuses "scheduled" in words the model writes, is not asked about it
     private string? Speak(string sentence, BrainReply reply, ReplyScreen screen, SpeechState state, StringBuilder spoken, bool modelWords = false, bool trusted = false)
     {
+        var original = sentence;
         if (modelWords && _lookups.Facts is { Count: > 0 } facts && NumberGuard.Unsupported(sentence, facts).Except(state.CallerFigures).ToList() is { Count: > 0 } unsupported)
         {
             var substitute = Policy.Policy.Current.Text("numberNotInData");
             reply.Guarded.Add(sentence);
+            reply.Tracing?.AddDecision("final_validation", new { check = "figure guard (NumberGuard)", result = "replaced", figures = unsupported });
             _logger.LogWarning("GUARD [{Tag}] replaced a sentence with a figure no lookup gave ({Figures}): \"{Sentence}\"", _tag, string.Join(", ", unsupported), sentence);
             if (substitute == screen.LastSubstitute)
                 return null;
@@ -28,7 +30,10 @@ public sealed partial class ConversationBrain
             sentence = substitute;
         }
         if (modelWords && _lookups.Words is { Count: > 0 } known && NameWatch.Unknown(sentence, known, NameWatchIgnore()) is { Count: > 0 } unknownNames)
+        {
+            reply.Tracing?.AddDecision("final_validation", new { check = "name watch", result = "logged only", names = unknownNames });
             _logger.LogWarning("WATCH [{Tag}] a name no lookup of this call gave ({Names}): \"{Sentence}\"", _tag, string.Join(", ", unknownNames), sentence);
+        }
         if ((trusted ? sentence : Screen(sentence, reply, screen)) is not { } safe)
             return null;
         if (!state.FirstText)
@@ -43,6 +48,7 @@ public sealed partial class ConversationBrain
         }
         state.Sentences++;
         spoken.Append(safe).Append(' ');
+        reply.Tracing?.AddDecision("final_validation", new { check = "sentence screened", by = modelWords ? "model" : trusted ? "application (trusted)" : "application", index = state.Sentences, result = safe == original ? "spoken as written" : "spoken, replaced by a fixed line" });
         return safe;
     }
 

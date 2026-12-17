@@ -9,7 +9,6 @@ namespace IVRAgent.Voice.Brain;
 // thirty"), is checked by the SYSTEM before the model is asked, the way a typed passcode is (ConversationBrain.Typed.cs): the result goes into the model's request as if
 // the model had asked for check_slot itself. Seen in the scripted calls of 2026-11-03: the caller picked an offered time and the model answered "I still need the exact
 // day and time" without checking it; and "change the time to twelve thirty" got "let me check that time", no check, and the old time saved at the next yes.
-// RunForModelAsync is shared with the list follow-ups (ConversationBrain.ListFollowUps.cs).
 public sealed partial class ConversationBrain
 {
     private sealed record PickedOutcome(IReadOnlyList<ChatMessage> Seed, string Key);
@@ -52,14 +51,17 @@ public sealed partial class ConversationBrain
     {
         _logger.LogInformation("TOOL [{Tag}] {Why}: checked by the system as lookup {Query}", _tag, why, request.Query);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var (resultJson, logLine) = await TimedLookupAsync(tools.RunLookupAsync(plan, ct), reply, started);
+        LookupState lookups;   // of the flow that asked, whatever the call is in when the answer comes
+        lock (_gate)
+            lookups = _lookups;
+        var (resultJson, logLine) = await TimedLookupAsync(tools.RunLookupAsync(plan, ct), reply, started, plan);
         _logger.LogInformation("TOOL [{Tag}] {Log}", _tag, logLine);
         reply.Tools.Add(new ToolTrace("lookup", BrainTools.Json(new { query = request.Query, args = request.Args.Keys }), resultJson, traceNote is null ? logLine : $"{logLine} ({traceNote})"));
         if (afterRun is not null)
         lock (_gate)
                 afterRun();
-        _lookups.AddFacts(NumberGuard.FactsIn(resultJson));
-        _lookups.AddWords(NameWatch.WordsIn(resultJson));
+        lookups.AddFacts(NumberGuard.FactsIn(resultJson));
+        lookups.AddWords(NameWatch.WordsIn(resultJson));
 
         var callArgs = JsonSerializer.Serialize(new { lookup = new { query = request.Query, args = request.Args.Select(a => new { name = a.Key, value = a.Value }) }, say = "" });
         var call = new ToolCall("call_system_1", ReplyArgs.FunctionName, callArgs);

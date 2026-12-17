@@ -17,7 +17,7 @@ public sealed class PromptPolicy
 {
     // The conditions a "when" may name: what is true about the flow and the call right now
     public static readonly IReadOnlyList<string> Conditions =
-        ["structured", "tools", "hasFields", "confirmBefore", "hasHandoffs", "hasLookups", "hasVerifying", "hasRemembered", "hasKnown", "hasLookedUp", "hasHeld", "hasMenu", "takesMessages", "hasNotShown", "canVerify", "hasSlot"];
+        ["hasFields", "confirmBefore", "hasHandoffs", "hasLookups", "hasVerifying", "hasRemembered", "hasKnown", "hasLookedUp", "hasHeld", "hasMenu", "takesMessages", "hasNotShown", "canVerify", "hasSlot"];
 
     // The {values} a line may use
     public static readonly IReadOnlyList<string> Values =

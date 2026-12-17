@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.Extensions.Options;
@@ -64,22 +64,11 @@ public sealed class TwilioRecordings : ITwilioRecordings
         if (!IsRecordingSid(recordingSid))
             throw new ArgumentException("not a Twilio recording id", nameof(recordingSid));
         var request = new HttpRequestMessage(method, $"2010-04-01/Accounts/{Uri.EscapeDataString(account)}/Recordings/{recordingSid}{suffix}");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{secret}")));
+        request.Headers.Authorization = TwilioAuth.Header((account, user, secret));
         return request;
     }
 
-    // The account, and who signs in: the account with its token, or else the web phone's API key
-    private (string Account, string User, string Secret)? Credentials()
-    {
-        var account = _options.AccountSid?.Trim();
-        if (string.IsNullOrEmpty(account))
-            return null;
-        if (_options.AuthToken?.Trim() is { Length: > 0 } token)
-            return (account, account, token);
-        if (_options.ApiKeySid?.Trim() is { Length: > 0 } key && _options.ApiKeySecret?.Trim() is { Length: > 0 } keySecret)
-            return (account, key, keySecret);
-        return null;
-    }
+    private (string Account, string User, string Secret)? Credentials() => TwilioAuth.Credentials(_options);
 
     private VoiceServiceException Failure(string what, HttpStatusCode status, string body)
     {

@@ -4,6 +4,8 @@ A phone agent that answers real calls, talks naturally with the caller, looks up
 
 Built with **.NET 9** in a clean n-tier solution.
 
+> **This is the `v2` branch.** It adds a new desk-based call engine, issue reporting, emailed reports and a mail pipeline. See [What's new in v2](#whats-new-in-v2). The `main` branch has v1.
+
 ## How a call works
 
 ```
@@ -35,6 +37,15 @@ Caller ──▶ Twilio (phone line) ──▶ WebSocket media stream (μ-law 8 
 - **Post-call pipeline.** Whole-call recording, a second transcript, an LLM call review and analysis, and issue tracking.
 - **Privacy.** Phone numbers are masked and personal data is redacted from traces. A retention sweeper deletes old recordings.
 - **Dashboard.** Live calls, call history with transcripts and analysis, leads, meetings, health checks, role-based access, and an in-browser test phone using the Twilio Voice SDK.
+
+## What's new in v2
+
+- **Desk-based call engine** (`IVRAgent.Voice/Engine`). Each keypad option is its own desk (`Key1`–`Key5`) behind a common `ICallFlow` interface. A front desk routes the caller, and each desk runs its own conversation.
+- **Issue reporting by phone** (`Voice/Issues`, `Data/issues.json`). A verified caller can report a new issue on a project, or a problem with an app (the new `app_support` flow). The issue is saved with a reference number and mailed to the support team.
+- **Emailed reports** (`Voice/Reports`, `Data/reports.json`). The caller names a fixed report and the agent builds it as a PDF and emails it. Callers can only pick a report by name, never filter or change it, so nothing in the data can leak through a request.
+- **Mail pipeline.** An SMTP sender, an outbox table with a background worker, and branded HTML mail templates.
+- **Call cost tracking.** The Twilio price of each call is fetched after the call and stored with it.
+- **Lead capture** from calls into the dashboard, and per-turn traces for debugging conversations.
 
 ## Solution layout
 
@@ -76,3 +87,4 @@ dotnet run --project src/IVRAgent.Api
 | `demo_request` | Takes a demo request with the caller's preferred day and time |
 | `callback_request` | Takes a callback request |
 | `satisfaction_check` | After a transfer, asks whether the call helped |
+| `app_support` | **v2:** takes a registered caller's problem with an app and mails it to the support team |

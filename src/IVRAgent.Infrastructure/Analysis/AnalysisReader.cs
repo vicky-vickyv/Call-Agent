@@ -70,7 +70,9 @@ public sealed class AnalysisReader
         if (filter.MinIssues is { } min) Add("(AssistantIssues + FactConflicts + RecognitionFlags) >= @minIssues", "minIssues", min.ToString(CultureInfo.InvariantCulture));
 
         var limit = Math.Clamp(filter.Limit, 1, MaxLimit);
-        var sql = $"SELECT TOP ({limit}) {Columns} FROM {SqlGuard.QuoteTable(_options.Analysis.View)}" + (where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where)) + " ORDER BY StartedAt DESC";
+        var whereSql = where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where);
+        // CustomerName is the name that review recorded for this call (review.customer.name). The leads board uses it; a review with none leaves it null.
+        var sql = $"SELECT s.*, JSON_VALUE(a.Analytics, '$.review.customer.name') AS CustomerName FROM (SELECT TOP ({limit}) {Columns} FROM {SqlGuard.QuoteTable(_options.Analysis.View)}{whereSql} ORDER BY StartedAt DESC) s INNER JOIN {SqlGuard.QuoteTable(_options.Analysis.Table)} a ON a.CallSid = s.CallSid";
         var result = await _data.QueryAsync(new DataQuery("reviews list", _connection, sql, limit, 10, MaxCellChars: 2000), values, "reviews", ct);
         return result.Ok ? (true, null, result.Rows.Select(Typed).ToList()) : (false, result.Error, []);
     }

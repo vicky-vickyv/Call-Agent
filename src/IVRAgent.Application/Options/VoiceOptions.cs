@@ -2,12 +2,10 @@
 
 namespace IVRAgent.Application.Options;
 
+// The one reply mode of the settings (Agent:ReplyMode). The older "tools" mode was removed on 9 Dec 2026; a flow may still choose "lean" (Flow.ReplyMode).
 public static class ReplyModes
 {
     public const string Structured = "structured";
-    public const string Tools = "tools";
-
-    public static bool IsTools(string? mode) => string.Equals(mode?.Trim(), Tools, StringComparison.OrdinalIgnoreCase);
 }
 
 
@@ -210,7 +208,7 @@ public sealed class AgentOptions
 
     public LeadsOptions Leads { get; set; } = new();
 
-    // What the agent is called on every call ("Ava"): the name of each flow that sets no persona.name, and what {persona} in a flow's lines becomes. Changing it reloads the
+    // What the agent is called on every call ("Nova"): the name of each flow that sets no persona.name, and what {persona} in a flow's lines becomes. Changing it reloads the
     // flows, so the next call uses it. Empty: the policy's default name (Data/policy.json, "defaults")
     public string Name { get; set; } = "";
 
@@ -276,6 +274,17 @@ public sealed class AgentOptions
     // "Let me check that for you" before a lookup: said once in a call (true), or before every lookup (false)
     public bool CheckingOncePerCall { get; set; } = true;
 
+    // The main menu, when the caller speaks instead of pressing a key, is answered by the new engine (Voice/Engine/FrontDesk.cs). false: as before.
+    public bool NewMenu { get; set; }
+
+    // Key 2, booking a demo, on phone calls is answered by the new engine (Voice/Engine/Key2) instead of the flow file's prompt. false: as before.
+    // (Keys 1 and 4 are always answered by the new engine.)
+    public bool NewKey2 { get; set; }
+
+    // The same for Key 3 after the transfer: taking a call back request, and asking how the call with the team went (Voice/Engine/Key3)
+    public bool NewKey3 { get; set; }
+
+
     // The lines said before a lookup ("checking" in the policy or a flow's messages, several apart by "|") in a shuffled order, never the same one twice in a row
     // (false: in the order they are written)
     public bool ShuffleChecking { get; set; }
@@ -298,8 +307,7 @@ public sealed class AgentOptions
     // Where requests and messages taken on calls are saved (one JSON file each), relative to the project folder
     public string SubmissionsFolder { get; set; } = "submissions";
 
-    // How the brain talks to GPT: "structured" (one request per turn, see StructuredReply.cs) or "tools" (the older way,
-    // text plus separate functions, two or three requests for a turn that saves something)
+    // Only "structured" exists (StructuredReply.cs); kept so existing settings still load. The data desks choose "lean" in their flow file.
     public string ReplyMode { get; set; } = ReplyModes.Structured;
 
     // Where each call's record (transcript, checkpoints, collected data, timings) is kept as <CallSid>.json,
@@ -321,6 +329,11 @@ public sealed class AgentOptions
     // Messages (caller and agent) kept as context for GPT; older ones are dropped
     public int MaxHistoryMessages { get; set; } = 12;
 
+
+    // A folder for the turn trace (Brain/TurnTrace.cs): one JSON line per caller turn with what the model was given and gave back, every lookup
+    // with its values and rows, and the state before and after. Empty: no trace. It holds the caller's data: only a folder the team controls.
+    public string TraceFolder { get; set; } = "";
+
     // A turn whose words Flux is less sure about than this is ignored (the log says so)
     public double MinConfidence { get; set; } = 0.45;
 
@@ -333,7 +346,11 @@ public sealed class AgentOptions
     // The greeting waits for the lookup that recognises the caller by their number (it takes about 20 ms) for at most this long, then goes without it
     public int RecognitionWaitMs { get; set; } = 1500;
 
-    // A reply waits for the lookup that recognises the caller for at most this long (a caller who speaks before it is done)
+    // A recognising lookup that fails or takes longer than RecognitionTryMs is tried again, RecognitionTries times in all
+    public int RecognitionTries { get; set; } = 3;
+    public int RecognitionTryMs { get; set; } = 1000;
+
+    // A reply (and a menu key pressed early) waits for the lookup that recognises the caller for at most this long (a caller who speaks before it is done)
     public int ReplyRecognitionWaitMs { get; set; } = 3000;
 
     // The client databases the caller's number is checked in when the call starts: the "realm" of a flow's recognising queries ("Projects", "Sales").
@@ -366,6 +383,12 @@ public sealed class AgentOptions
 
     // When the caller's speech stops the agent while it speaks (Voice/Session/BargeIn.cs)
     public BargeInOptions BargeIn { get; set; } = new();
+
+    // A caller who says nothing for this long is asked whether they are still there, twice; after the same quiet a third time the call ends. 0: not asked.
+    public int StillThereMs { get; set; } = 10000;
+    public string StillThereLine { get; set; } = "Are you still there?";
+    public string StillThereAgainLine { get; set; } = "Sorry, I didn't hear anything. Are you still there?";
+    public string SilentGoodbyeLine { get; set; } = "I still can't hear you, so I'll end the call now. Please call again any time. Goodbye.";
 
     // Hang up (after a goodbye) when the caller has said nothing for this long, and at this total length
     public int IdleHangupMs { get; set; } = 60000;
@@ -403,11 +426,14 @@ public sealed class TimeoutsOptions
 }
 
 // The dashboard's follow-up board (Agent:Leads, in appsettings.{Environment}.json): the call a person marked as new, contacted or done, one row per call
-// (Sql/17-lead-followup.sql). The table's name is data, never a name in the code; none: the board is not available.
+// (Sql/17-lead-followup.sql). LeadTable and RequestTable are the customer and the request (Sql/19-leads.sql). Each table's name is data, never a name
+// in the code; none: that part is not available. LeadFollowUp stays until the new tables have been checked.
 public sealed class LeadsOptions
 {
     public string Connection { get; set; } = "Data";   // a name in ConnectionStrings
     public string Table { get; set; } = "";
+    public string LeadTable { get; set; } = "";
+    public string RequestTable { get; set; } = "";
 }
 
 public sealed class CalendarOptions
@@ -558,6 +584,14 @@ public sealed class CallRatesOptions
     public decimal? LlmOutputPerMillionTokens { get; set; }
     public decimal? VoicePerMillionChars { get; set; }
     public decimal? ListenPerMinute { get; set; }
+    public decimal? ListenKeytermsPerMinute { get; set; }   // Deepgram's extra charge for listening for our own names
+
+    // Twilio, per started minute. Left out: that part is not counted.
+    public decimal? PhonePerMinute { get; set; }          // a call coming in to our number
+    public decimal? DevPhonePerMinute { get; set; }       // the browser leg of a dev phone call
+    public decimal? MediaStreamPerMinute { get; set; }    // the audio sent to the agent
+    public decimal? RecordingPerMinute { get; set; }      // Twilio's recording of the whole call
+    public decimal? TransferPerMinute { get; set; }       // the second call, to the person the caller is passed to
 
     public bool Complete => LlmInputPerMillionTokens.HasValue && LlmCachedPerMillionTokens.HasValue && LlmOutputPerMillionTokens.HasValue && VoicePerMillionChars.HasValue && ListenPerMinute.HasValue;
 }
@@ -576,9 +610,6 @@ public sealed class OpenAiOptions
 
     public string? ApiKey { get; set; }
     public string Model { get; set; } = "gpt-4o-mini";
-
-    // Said to the model by the one-shot test reply (OpenAiChat.ReplyAsync); the calls use the policy's prompt
-    public string SystemPrompt { get; set; } = "";
 
     public int MaxTokens { get; set; } = 120;
     public double Temperature { get; set; } = 0.6;

@@ -97,6 +97,18 @@ public sealed partial class BrainTools
 
     // The checked time taken into the call (under the brain's lock): an accepted time is saved in the flow's time field and kept for the row; when the calendar could not be asked,
     // the caller's own words are what the field holds (the team will set the time). A later check that is refused changes nothing.
+    private int? _freeToSayTurn;   // the caller's turn in which a time was accepted and the caller has not been told yet
+
+    // "Good news, that time is free." before a read-back that follows the check in the same reply, once. The application says it because nothing the model says is spoken after a read-back
+    // (seen on every demo call: the details were read out and the caller was never told the time was free). Empty at any other time.
+    private string TakeSlotFreeLine()
+    {
+        if (_freeToSayTurn != _memory.Turn)
+            return "";
+        _freeToSayTurn = null;
+        return Policy.Policy.Current.Text("slotFreeLine");
+    }
+
     public void ApplyLookupEffects()
     {
         var answer = _answered;
@@ -109,6 +121,7 @@ public sealed partial class BrainTools
             _slot = new SlotState(slot.Start, slot.End, says, _scheduler.TimeZoneId, string.IsNullOrWhiteSpace(_answeredSaid) ? says : _answeredSaid);
             _memory.Save(field.Name, says);
             _memory.ReadBackAgain();
+            _freeToSayTurn = _memory.Turn;   // a read-back in this same reply says first that the time is free
         }
         else if (!answer.Ok && !string.IsNullOrWhiteSpace(_answeredSaid))
         {

@@ -18,6 +18,7 @@ public interface IDashboardService
     Task<DashboardDataResult> GetJobsAsync(DateTimeOffset? from, DateTimeOffset? to, CancellationToken ct);
     Task<DashboardDataResult> GetUsersAsync(CancellationToken ct);
     Task<object> GetLeadsAsync(CancellationToken ct);
+    Task<object> GetLeadBoardAsync(DateTimeOffset? from, DateTimeOffset? to, CancellationToken ct);
     Task<LeadSaveResult> SaveLeadAsync(string? callSid, string? status, string handledBy, CancellationToken ct);
 }
 
@@ -324,6 +325,38 @@ public sealed class DashboardService : IDashboardService
             available = result.Available,
             reason = result.Reason,
             leads = result.Leads.Select(row => new { callSid = row.CallSid, status = row.Status, handledBy = row.HandledBy, note = row.Note, updatedAt = row.UpdatedAt })
+        };
+    }
+
+    // One card per customer for the leads board. The full phone number is used only to group and is not returned.
+    public async Task<object> GetLeadBoardAsync(DateTimeOffset? from, DateTimeOffset? to, CancellationToken ct)
+    {
+        var end = to ?? DateTimeOffset.UtcNow;
+        var start = from ?? end.AddDays(-6);
+        var result = await _leads.ReadBoardAsync(start, end, ct);
+        return new
+        {
+            available = result.Available,
+            reason = result.Reason,
+            customers = result.Customers.Select(row => new
+            {
+                id = row.Id,
+                name = row.Name,
+                phone = row.Phone,
+                status = row.Status,
+                openCallSid = row.OpenCallSid,
+                priority = row.Priority,
+                reason = row.Reason,
+                when = row.When,
+                requests = row.Requests.Select(request => new
+                {
+                    callSid = request.CallSid,
+                    reason = request.Reason,
+                    when = request.When,
+                    priority = request.Priority,
+                    status = request.Status
+                })
+            })
         };
     }
 

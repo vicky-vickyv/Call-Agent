@@ -9,20 +9,24 @@ namespace IVRAgent.Voice.Brain;
 // Rebuilt for every reply, so what the caller already told it is always in front of it.
 public static class PromptBuilder
 {
-    // structured: the brain's "structured" reply mode (one function, "reply", answers every turn); false: the "tools" mode
     // lookups: the model may use the flow's queries; remembered: what this call's lookups verified; known: what the call's number
     // told (on file, NOT verified); lookedUp: the rows this call's lookups have already answered (kept in front of the model for the rest of the call)
     // policy: the wording to use (null: the one in use, Policy.Current)
-    public static string Build(Flow flow, CallMemory memory, bool structured = false, bool lookups = true, IReadOnlyDictionary<string, string>? remembered = null,
+    public static string Build(Flow flow, CallMemory memory, bool lookups = true, IReadOnlyDictionary<string, string>? remembered = null,
         Policy.Policy? policy = null, IReadOnlyDictionary<string, string>? known = null, IReadOnlyList<LookupState.LookedUp>? lookedUp = null, string? today = null,
         IReadOnlyDictionary<string, string>? held = null, IReadOnlyList<string>? notShown = null)
     {
         policy ??= Policy.Policy.Current;
+        // identity reaches the model only as far as the flow lets it (Flow.AiSees); that something is known or verified is still said
+        if (known is not null)
+            known = FlowIdentity.ForModel(flow, known);
+        if (remembered is not null)
+            remembered = FlowIdentity.ForModel(flow, remembered);
         var formats = policy.Prompt.Formats;
         var hasFields = flow.Fields.Count > 0;
         var hasLookups = lookups && flow.Queries.Any(q => !q.IsRecognition);
 
-        var state = new HashSet<string>(StringComparer.Ordinal) { structured ? "structured" : "tools" };
+        var state = new HashSet<string>(StringComparer.Ordinal);
         if (hasFields) state.Add("hasFields");
         if (memory.ConfirmBefore) state.Add("confirmBefore");
         if (flow.Handoffs.Count > 0) state.Add("hasHandoffs");
@@ -68,8 +72,7 @@ public static class PromptBuilder
         {
             ["can"] = Items(flow.Capabilities.Can),
             ["cannot"] = Items(flow.Capabilities.Cannot),
-            // the flow's rules, then those of its rule sets whose conditions hold now (the passcode rules before the verification, the answering rules after it)
-            ["rules"] = Items(flow.Rules.Concat(flow.RuleSets.Where(s => Policy.PromptPolicy.Holds(s.When, state)).SelectMany(s => s.Rules))),
+            ["rules"] = Items(flow.Rules),
             // a lookup whose answer is already in the prompt (fetched at the verification, or asked before) is no longer offered: the model answers from the rows instead of asking for it
             // again, which cost a whole second request (about 1.3 s of silence) on every question of the live calls
             // nor is a verifying lookup once it has verified the caller

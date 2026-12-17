@@ -33,6 +33,11 @@
     "kind": "request",
     "label": "request"
   },
+  "allWords": [ "all", "all of theirs", "all of them", "all of it", "everything", "every", "overall", "the whole system", "across everything", "all projects", "all my projects", "all of my projects", "all their projects", "all of their projects", "every project", "every project of theirs", "all companies" ],
+  "confirm": {
+    "yes": [ "yes", "yeah", "yep", "yup", "yes please", "correct", "that's correct", "that is correct", "that's right", "that is right", "it's right", "it is right", "all correct", "exactly", "absolutely", "definitely", "go ahead", "please go ahead", "please do", "do it", "sounds good", "looks good", "that's good", "perfect", "confirmed", "submit it", "book it" ],
+    "notYes": [ "no", "nope", "nah", "not", "don't", "dont", "isn't", "isnt", "wrong", "incorrect", "wait", "hold on", "hang on", "one moment", "one second", "think about", "think it over", "change", "actually", "instead", "cancel", "stop", "never mind", "mistake", "make it", "later", "maybe", "unsure", "but" ]
+  },
   "genericWords": [ "unit", "equipment", "piece", "item", "thing", "project", "category", "kind", "type", "one", "the", "a", "an", "of", "my", "our", "any", "all" ],
   "texts": {
     "greeting": "Hello, thanks for calling. How can I help you today?",
@@ -42,7 +47,8 @@
     "numberNotInData": "Sorry, I can't confirm that figure.",
     "templateShowing": "There are {total} in all. These {shown} are only examples of them: name at most three and never count them. Where all {total} are is in split, when it is given: name no other project.",
     "templateNothing": "0 match ALL of looked_for, and nothing else is known from this. Say that 0 of exactly that were found, never the opposite of it and never another figure.",
-    "templateAllTheirs": "all of theirs",
+    "templateAllTheirs": "every {name} of theirs",
+    "templateSayRow": "say is each row in words, made from the rows: for an overview, 'tell me about' or how it is going, say its line as it is (a project by its short name), leaving none of its figures out.",
     "templateNothingTheirs": "What they named (not_theirs) is in none of their own names. Say you don't see it on their account, and name what they do have (their_choices). If one of those is clearly what they meant, look that one up instead.",
     "templateTakenAs": "taken_as says which of their own names the caller's words stand for: say that name with the figure, so they can correct you. Several names: each with its own count.",
     "templateAlso": "also: other kinds that only have the word in their text. They are NOT in the figures above: you may add them in a few words, each with its own count, never summed with the others.",
@@ -56,6 +62,7 @@
     "readBackFirst": "Let me read that back to you.",
     "readBackAgain": "Let me read that back again.",
     "readBackClose": "Is that correct?",
+    "slotFreeLine": "Good news, that time is free.",
     "closing": "Thanks[, {name}]. I've passed your {label} to the team, and someone will be in touch.[ {goodbye}]",
     "submittedInstruction": "Tell the caller their {label} has been passed to the team and that someone from the team will be in touch. This is NOT a booking: never say booked, confirmed, scheduled or reserved, and never promise a specific time slot.",
     "messageInstruction": "Tell the caller their message has been passed to the team and someone will get back to them. Do not promise a time.",
@@ -111,8 +118,8 @@
     "lookupTooMany": "Answer from what you already have, or offer to take a message.",
 
     "promptToday": "Today is {today} in {zone}. The time of a meeting is the application's to accept, never yours: when the caller gives a day and a time, ask for the lookup check_slot with the day as YYYY-MM-DD, the time in 24 hours as HH:MM and, as said, the caller's own words for it. Take the date from this list of the coming days, never work it out yourself: {days}. A day of the week the caller names is the next one in the list ('Thursday' is the coming Thursday), so never ask which one they mean unless they say next week or give a date. 'Coming' or 'this' Wednesday is the first Wednesday after today in the list; 'next week' is the week after this one, so ask check_slot with no time and the Monday of that week as the day; when the free times are on another day than the one the caller asked for, say so. A day or a time of day the caller has not given is asked for, never guessed. When the caller gives no exact time, only a part of the day (this morning, this evening) or nothing at all (whenever, as soon as possible, I do not know), never accept or guess a time: ask for check_slot with the day if they named one and the part (morning, afternoon, evening or any) and no time, then offer the free times it gives and ask which one suits them. The team can only call at a definite time. Never say a time is booked, scheduled or confirmed.",
-    "slotAccepted": "The application accepted that time: {says}. It is set. Tell the caller in a few words that the time works, then go on with the next detail you still need; when none is left, say nothing more: the application reads the details back. Never say it is booked, scheduled or confirmed.",
-    "slotNotBookable": "That time cannot be booked: {why}. Say so in one short sentence and offer the nearest free times in proposals, at most three, in the words of their says, keeping each day name and date exactly as written there (never work out a day name yourself), then ask which one suits them. When they choose one, call check_slot again with its day and time. If their answer is unclear (it does not name one of them), ask which of these same times they mean: never offer other times instead. Never say any time is booked, scheduled or confirmed.",
+    "slotAccepted": "The application accepted that time: {says}. It is set. When a detail is still needed, first tell the caller in a few words that the time is free (\"Good news, that time is free.\"), then ask for it; when none is left, say nothing: the application tells the caller the time is free, reads the details back and asks. Never say it is booked, scheduled or confirmed.",
+    "slotNotBookable": "That time cannot be booked: {why}. Say so in one short sentence that names the time they asked for (\"three thirty is taken too\") and offer the nearest free times in proposals, at most three, in the words of their says, keeping each day name and date exactly as written there (never work out a day name yourself); when they are all on the day you named in your last reply, say that day once or not at all and give just the times; never repeat your last reply word for word. Then ask which one suits them. When they choose one, call check_slot again with its day and time. If their answer is unclear (it does not name one of them), ask which of these same times they mean: never offer other times instead. Never say any time is booked, scheduled or confirmed.",
     "slotNoneFree": "That time cannot be booked: {why}, and no free time was found in the coming weeks. Say so in one short sentence and ask the caller for another day or time.",
     "slotUnavailable": "The calendar cannot be asked right now. Tell the caller in one short sentence that you cannot check times at the moment, and ask for the day and a definite time they would like (an exact time, or a short range such as between four and half past four: not just an evening or whenever), in their own words: pass those words as said when you call check_slot again. The team calls at that time.",
     "slotUnavailableWords": "The calendar cannot be asked right now, so the caller's own words are kept as the time they would like and the team will confirm a time with them. Tell the caller that in one short sentence and go on with the next detail you still need. Never say it is booked, scheduled or confirmed.",
@@ -135,9 +142,7 @@
     "handOffInstruction": "You now work on the new task described in your updated instructions. Tell the caller briefly what happens next, then carry on with it. Never ask again for anything in known.",
     "handOffInstructionSaid": "You now work on the new task described in your updated instructions. The caller has just heard the hand-off line (already_said_to_the_caller): do not say it again. Carry on with the new task, and never ask again for anything in known.",
     "roundHeardNote": "Only the words under spoken_to_the_caller_so_far have been heard: your own say in the call above was spoken only if it appears there. Do not repeat what the caller has heard.",
-    "morePaged": "The caller asked for more of the list you were saying, so the application looked up the next ones (the result is in lookup). Say them in plain spoken words with their counts, for example 'After those come <count> <name>, <count> <name> and <count> <name>', never a rank number; then, in a few words, that there are more after them when after_these is above 0 (even 1: 'and one more kind after that'), and only when after_these is 0, that that was all of them. Never say again the ones already said.",
     "moreAsked": "The caller asked for more after your last answer, which was: \"{last}\". Do NOT say it again, in the same or other words, and do not say its figures again. It ended with: \"{offer}\". If that offered something, do exactly that now. Else give the next part of the same topic from your rows; if there is nothing more on it, say so in a few words and offer another topic.",
-    "groupPicked": "The caller picked one of the groups you just offered ({pick}), so the application looked the list up again with it: the result is in lookup. Answer from it: how many match in all (its matches_in_all, never the number of rows you see), then the first names it gives (or, if it gives groups again, ask which of them).",
     "roundLookupResult": "Lookup result in lookup: follow its instruction. When it holds rows, answer the caller from them and only from them; never add anything that is not in them.",
     "roundRefused": "Some details were NOT saved (see refused): the caller did not say them in their last two turns, or they are not valid. Do not pretend they were saved: ask the caller for them, briefly.",
     "roundSubmitRefused": "The request was NOT saved (see submit): follow what it says.",
@@ -148,9 +153,11 @@
     "memoryEmailShape": "that does not look like an email address: ask the caller to spell it",
     "memoryAlreadySubmitted": "a request was already submitted for this call",
     "memoryStillMissing": "still missing required details: {missing}",
-    "submitAlready": "A request was already submitted for this call. Do not submit again; use take_message for anything new.",
+    "submitAlready": "This request IS ALREADY SAVED for this call: it worked and nothing failed. Do not submit again and never say it could not be submitted or sent.",
+    "roundSubmitAlready": "The request is already saved (see submit): tell the caller in one sentence that it is done, with the day and time when there is one, and what happens next, then ask if there is anything else. Do not end the call in this reply.",
     "submitMissing": "Required details are still missing: {missing}. Ask the caller for them.",
-    "submitNotConfirmed": "The caller has not confirmed. Read the details back and ask if they are correct.",
+    "submitNotConfirmed": "The caller has not clearly said yes to the read-back, so nothing was saved. Do not say it was saved. Answer what they said in a few words, then ask if the details are right and you should go ahead.",
+    "submitNotHeard": "The caller did not hear the whole read-back, so nothing was saved. The details are read back again: wait for their yes to that.",
     "submitNoReadBack": "The details were never read back. Call read_back, read the summary to the caller and wait for their answer.",
     "submitSameTurn": "The caller has not answered since the read-back. Read the summary to them and wait for their yes before submitting.",
     "endUnsent": "Before you go, your request isn't sent yet.",
@@ -327,7 +334,6 @@
       {
         "title": "LOOKUPS YOU CAN DO (live information, not in the information below):",
         "when": [
-          "structured",
           "hasLookups"
         ],
         "lines": [
@@ -401,9 +407,6 @@
       },
       {
         "title": "HOW TO REPLY:",
-        "when": [
-          "structured"
-        ],
         "lines": [
           {
             "text": "- You answer EVERY turn by calling the function \"reply\". Write its fields in this order, with say LAST:"
@@ -496,65 +499,6 @@
           },
           {
             "text": "- After a result that tells you what to do next, follow it and carry on; do not repeat what you already said."
-          },
-          {
-            "insert": "rules"
-          }
-        ]
-      },
-      {
-        "title": "HOW TO WORK:",
-        "when": [
-          "tools"
-        ],
-        "lines": [
-          {
-            "text": "- As soon as the caller gives a detail, call save_info with it in the same reply as your answer. Never ask again for a detail that is already known.",
-            "when": [
-              "hasFields"
-            ]
-          },
-          {
-            "text": "- Ask for one missing detail at a time, in your own words. Do not recite a form.",
-            "when": [
-              "hasFields"
-            ]
-          },
-          {
-            "text": "- The save that completes the required details returns a summary_to_read_back: read it to the caller and ask if it is correct. (read_back gives the same summary again if the caller asks to hear it again.)",
-            "when": [
-              "hasFields",
-              "confirmBefore"
-            ]
-          },
-          {
-            "text": "- Only after the caller says yes, call submit_request with caller_confirmed true, with no text before the call. If they correct something, call save_info and read it back again.",
-            "when": [
-              "hasFields",
-              "confirmBefore"
-            ]
-          },
-          {
-            "text": "- When every required detail is known, call submit_request with no text before the call.",
-            "when": [
-              "hasFields",
-              "!confirmBefore"
-            ]
-          },
-          {
-            "text": "- After a tool result with a \"say\" instruction, tell the caller exactly that, in your own words.",
-            "when": [
-              "hasFields"
-            ]
-          },
-          {
-            "text": "- When the call needs another assistant, call hand_off with no text before the call, then follow the new instructions you are given. Decide this from what the caller wants as soon as you know it, BEFORE you save details or read anything back: a request already saved cannot be moved to another assistant.",
-            "when": [
-              "hasHandoffs"
-            ]
-          },
-          {
-            "text": "- When the caller shows, in ANY words, that they are finished (a goodbye, thanks-and-bye, \"that's all\", \"nothing else\", \"I'm good\", a \"no\" or \"no thanks\" when you asked whether they need more, or a request to end the call), say a short, warm goodbye and call end_call. Decide by what they mean, not by exact words. A bare okay, yeah or hmm is not the end."
           },
           {
             "insert": "rules"

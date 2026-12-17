@@ -31,17 +31,6 @@ public static partial class FlowValidator
     {
         var problems = new List<string>();
 
-        // a rule set names the prompt's conditions, and holds at least one rule
-        for (var i = 0; i < flow.RuleSets.Count; i++)
-        {
-            var set = flow.RuleSets[i];
-            if (set.When.Count == 0)
-                problems.Add($"ruleSets[{i}] has no \"when\": put its rules in \"rules\" instead");
-            if (set.Rules.Count == 0 || set.Rules.Any(string.IsNullOrWhiteSpace))
-                problems.Add($"ruleSets[{i}] needs \"rules\", none of them empty");
-            Policy.PromptPolicy.CheckConditions(set.When, $"ruleSets[{i}]", problems);
-        }
-
         if (!Slug().IsMatch(flow.Agent ?? ""))
             problems.Add("\"agent\" is missing or not a name: use lower case letters, digits, _ and -");
         else if (fileName is not null && !flow.Agent!.Equals(fileName, StringComparison.Ordinal))
@@ -59,59 +48,13 @@ public static partial class FlowValidator
         ValidateMessages(flow, problems);
         ValidateHandoffsShape(flow, problems);
         ValidateMenu(flow, problems);
-        ValidateFollowUp(flow, problems);
         ValidateTypedAnswer(flow, problems);
         ValidateGreetingKnown(flow, problems);
         ValidateCallerName(flow, problems);
         ValidateClaims(flow, problems);
-        ValidateLean(flow, problems);
         return problems;
     }
 
-    // replyMode: "lean" or nothing; a lean flow has a prompt whose parts name only the lean conditions, and placeholders that can be filled
-    private static void ValidateLean(Flow flow, List<string> problems)
-    {
-        if (!string.IsNullOrWhiteSpace(flow.ReplyMode) && !flow.IsLean)
-            problems.Add($"replyMode \"{flow.ReplyMode}\" is not known: use \"{FlowLean.Mode}\" or leave it out (the settings' Agent:ReplyMode)");
-        if (!flow.IsLean)
-        {
-            if (flow.Lean is not null)
-                problems.Add("\"lean\" is only used with \"replyMode\": \"lean\"");
-            return;
-        }
-        if (flow.Lean is not { Prompt.Count: > 0 } lean || lean.Prompt.All(p => p.Lines.Count == 0))
-        {
-            problems.Add("replyMode \"lean\" needs \"lean.prompt\" with at least one line");
-            return;
-        }
-        if (lean.MaxRounds is < 1 or > 10)
-            problems.Add("lean.maxRounds must be 1 to 10");
-        foreach (var when in lean.MessagesWhen)
-            if (!FlowLean.Conditions.Contains(when.TrimStart('!'), StringComparer.OrdinalIgnoreCase))
-                problems.Add($"lean.messagesWhen: \"{when}\" is not a condition ({string.Join(", ", FlowLean.Conditions)}; \"!\" = must not hold)");
-        var fetched = flow.Queries.SelectMany(q => q.OnVerified).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < lean.Prompt.Count; i++)
-        {
-            foreach (var when in lean.Prompt[i].When)
-                if (!FlowLean.Conditions.Contains(when.TrimStart('!'), StringComparer.OrdinalIgnoreCase))
-                    problems.Add($"lean.prompt[{i}].when: \"{when}\" is not a condition ({string.Join(", ", FlowLean.Conditions)}; \"!\" = must not hold)");
-            foreach (System.Text.RegularExpressions.Match m in LeanRows().Matches(string.Join("\n", lean.Prompt[i].Lines)))
-                if (!fetched.Contains(m.Groups[1].Value))
-                    problems.Add($"lean.prompt[{i}]: {m.Value} needs \"{m.Groups[1].Value}\" in the onVerified of a verifying query (it is not fetched otherwise)");
-            foreach (var secret in CallContext.SecretNames)
-                if (lean.Prompt[i].Lines.Any(line => line.Contains("{" + secret + "}", StringComparison.OrdinalIgnoreCase)))
-                    problems.Add($"lean.prompt[{i}]: {{{secret}}} is a secret: it is never put into the prompt");
-        }
-        if (flow.Fields.Count > 0)
-            problems.Add("replyMode \"lean\" collects no details: it has no fields");
-        foreach (var query in flow.Queries.Where(q => !q.IsRecognition && !Slug().IsMatch(q.Name)))
-            problems.Add($"query \"{query.Name}\": a lean flow offers each query as a tool, so its name must be lower case letters, digits and _");
-    }
-
-    [System.Text.RegularExpressions.GeneratedRegex(@"\{(?:rows|count):([A-Za-z0-9_]+)\}")]
-    private static partial System.Text.RegularExpressions.Regex LeanRows();
-
-    // A slot (a template's argument with a kind of its own): one kind only, sensible values
     private static void ValidateSlot(string at, FlowQueryArg arg, List<string> problems)
     {
         var kinds = (arg.Choices.Count > 0 ? 1 : 0) + (arg.Min is not null || arg.Max is not null ? 1 : 0) + (arg.Words > 0 ? 1 : 0) + (arg.Since ? 1 : 0) + (arg.Names is null ? 0 : 1);
@@ -133,19 +76,11 @@ public static partial class FlowValidator
             problems.Add($"{at}: the argument \"{arg.Name}\": its default \"{fallback}\" is not one of its choices");
     }
 
-    // ratios, compare and named name columns, arguments and queries that exist
+    // named, everyOne and split name columns, arguments and queries that exist
     private static void ValidateExtras(string at, FlowQuery query, Flow flow, List<string> problems)
     {
-        foreach (var (name, ratio) in query.Ratios)
-            if (!Key().IsMatch(name) || string.IsNullOrWhiteSpace(ratio.Part) || string.IsNullOrWhiteSpace(ratio.Of))
-                problems.Add($"{at}: the ratio \"{name}\" needs a plain name, a part and an of (columns of the rows)");
-        if (query.Compare is { } compare)
-        {
-            if (compare.Args.Count != 2 || compare.Args.Any(a => !query.Args.Any(x => x.Name.Equals(a, StringComparison.OrdinalIgnoreCase))))
-                problems.Add($"{at}: compare.args must be two of the query's arguments");
-            if (string.IsNullOrWhiteSpace(compare.Column))
-                problems.Add($"{at}: compare.column is the column that names each row");
-        }
+        if (query.EveryOne is { Length: > 0 } every && !query.Named.ContainsKey(every))
+            problems.Add($"{at}: everyOne \"{every}\" must be one of the arguments in \"named\"");
         if (query.Split is { Length: > 0 } split
             && (flow.Queries.FirstOrDefault(q => q.Name.Equals(split, StringComparison.OrdinalIgnoreCase)) is not { Offer: false } companion
                 || companion.Args.Any(a => !query.Args.Any(x => x.Name.Equals(a.Name, StringComparison.OrdinalIgnoreCase)))))
@@ -269,22 +204,6 @@ public static partial class FlowValidator
             }
             if (query.Total is { } total && !SqlGuard.IsIdentifier(total))
                 problems.Add($"{at}: total must name a column of the result (a plain name), not \"{total}\"");
-            if (query.Groups is { } groups && (!SqlGuard.IsIdentifier(groups.Column) || string.IsNullOrWhiteSpace(groups.Value)))
-                problems.Add($"{at}: groups needs a column (a plain name) and the value that marks a group row");
-            if (query.Pages is { } pages)
-            {
-                bool IsArg(string? name) => query.Args.Any(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
-                if (!flow.Queries.Any(q => !ReferenceEquals(q, query) && string.Equals(q.Name, pages.List, StringComparison.OrdinalIgnoreCase)))
-                    problems.Add($"{at}: pages.list must name another query of this flow, not \"{pages.List}\"");
-                if (!SqlGuard.IsIdentifier(pages.Rank) || !SqlGuard.IsIdentifier(pages.Name))
-                    problems.Add($"{at}: pages needs rank and name, the columns of the rank and of what is said");
-                if (!IsArg(pages.From))
-                    problems.Add($"{at}: pages.from must name an argument of this query, not \"{pages.From}\"");
-                if (pages.Scope is { } scope && !IsArg(scope))
-                    problems.Add($"{at}: pages.scope must name an argument of this query, not \"{scope}\"");
-                if (pages.Count is { } count && !SqlGuard.IsIdentifier(count))
-                    problems.Add($"{at}: pages.count must name a column (a plain name), not \"{count}\"");
-            }
             if (query.Holds.Count > 0 && (query.Remember.Count > 0 || query.Know.Count > 0 || query.IsSystem))
                 problems.Add($"{at}: only a plain lookup can hold a value (not a verifying, recognising or system query)");
             if (query.Remember.Count > 0 && query.MaxAttempts is < 1 or > 10)
@@ -564,16 +483,6 @@ public static partial class FlowValidator
         }
     }
 
-    private static void ValidateFollowUp(Flow flow, List<string> problems)
-    {
-        if (flow.FollowUp is not { } followUp)
-            return;
-        if (followUp.Lines.Count == 0 || followUp.Lines.Any(l => string.IsNullOrWhiteSpace(l) || !l.Trim().EndsWith('?')))
-            problems.Add("followUp.lines must be one or more questions (each ends with a question mark)");
-        if (!string.IsNullOrWhiteSpace(followUp.When) && !flow.Queries.Any(q => q.Remember.ContainsKey(followUp.When)))
-            problems.Add($"followUp.when \"{followUp.When}\" is not something a verifying query of the flow remembers");
-    }
-
     // typedAnswer: the query verifies (remembers something), has the argument, and the line only uses what can exist
     private static void ValidateTypedAnswer(Flow flow, List<string> problems)
     {
@@ -613,8 +522,7 @@ public static partial class FlowValidator
         yield return ("persona.goodbye", flow.Persona.Goodbye);
         yield return ("persona.fallback", flow.Persona.Fallback);
         yield return ("typedAnswer.say", flow.TypedAnswer?.Say);
-        for (var i = 0; i < (flow.FollowUp?.Lines.Count ?? 0); i++)
-            yield return ($"followUp.lines[{i}]", flow.FollowUp!.Lines[i]);
+        yield return ("typedAnswer.saidInstead", flow.TypedAnswer?.SaidInstead);
         yield return ("completion.say", flow.Completion.Say);
         yield return ("completion.readBackLead", flow.Completion.ReadBackLead);
         yield return ("completion.readBackClose", flow.Completion.ReadBackClose);

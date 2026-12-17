@@ -73,13 +73,29 @@ public sealed partial class ConversationBrain
         turn.LookupRuns = plan.Runs;
         turn.LookupAsksCaller = plan.AsksCaller;
         turn.LookupPlanLog = plan.LogLine;
-        turn.LookupTask = TimedLookupAsync(tools.RunLookupAsync(plan, ct), reply, Stopwatch.GetTimestamp());
+        turn.LookupTask = TimedLookupAsync(tools.RunLookupAsync(plan, ct), reply, Stopwatch.GetTimestamp(), plan);
     }
 
     // A lookup as a step of the reply: when it began, how long it took (the database and the code around it), what it was and how many rows it found
-    private static async Task<(string ResultJson, string LogLine)> TimedLookupAsync(Task<(string ResultJson, string LogLine)> lookup, BrainReply reply, long startTs)
+    private async Task<(string ResultJson, string LogLine)> TimedLookupAsync(Task<(string ResultJson, string LogLine)> lookup, BrainReply reply, long startTs, BrainTools.LookupPlan? plan = null)
     {
-        var result = await lookup;
+        (string ResultJson, string LogLine) result;
+        try
+        {
+            result = await lookup;
+        }
+        catch (Exception ex)
+        {
+            TraceOf(reply)?.AddLookup(new { name = plan?.Source?.Name, ms = (long)Stopwatch.GetElapsedTime(startTs).TotalMilliseconds, outcome = ex is OperationCanceledException ? "cancelled" : "failed" });
+            throw;
+        }
+        // the turn trace: the lookup as run (its values, a passcode hidden) and the whole result
+        var trace = TraceOf(reply);
+        trace?.AddLookup(new
+        {
+            name = plan?.Source?.Name, ms = (long)Stopwatch.GetElapsedTime(startTs).TotalMilliseconds, values = plan is null ? null : trace.SafeValues(plan.Source?.Name, plan.Values),
+            log = result.LogLine, result = plan?.Source?.Remember.Count > 0 ? "[verification result]" : result.ResultJson,
+        });
         int? rows = null;
         try
         {

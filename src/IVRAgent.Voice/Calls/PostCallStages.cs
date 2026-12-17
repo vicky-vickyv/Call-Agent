@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace IVRAgent.Voice.Calls;
@@ -16,6 +16,9 @@ public static class PostCallStageNames
 
     // The review of the call: the model's structured analysis, saved as one row (Data/sql/12-call-analysis.sql)
     public const string Analysis = "analysis";
+
+    // What Twilio really charged for the call, written a few minutes after it ends; corrects the estimated cost (Data/sql/20-twilio-price.sql)
+    public const string TwilioPrice = "twilio_price";
 }
 
 public enum PostCallStageKind { Done, Skipped, Waiting }

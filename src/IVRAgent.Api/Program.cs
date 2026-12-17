@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -42,6 +42,7 @@ builder.Services.Configure<DeepgramOptions>(builder.Configuration.GetSection(Dee
 builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection(OpenAiOptions.Section));
 builder.Services.Configure<TwilioOptions>(builder.Configuration.GetSection(TwilioOptions.Section));
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection(AgentOptions.Section));
+builder.Services.Configure<MailOptions>(builder.Configuration.GetSection(MailOptions.Section));
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
     o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto);
 
@@ -102,6 +103,11 @@ builder.Services.AddHttpClient<IVRAgent.Infrastructure.External.Twilio.TwilioRec
     c.Timeout = TimeSpan.FromSeconds(120);   // an hour's recording is about 115 MB on two channels
 });
 builder.Services.AddTransient<IVRAgent.Application.Abstractions.ITwilioRecordings>(sp => sp.GetRequiredService<IVRAgent.Infrastructure.External.Twilio.TwilioRecordings>());
+builder.Services.AddHttpClient<IVRAgent.Application.Abstractions.ITwilioCalls, IVRAgent.Infrastructure.External.Twilio.TwilioCalls>(c =>
+{
+    c.BaseAddress = IVRAgent.Infrastructure.External.Twilio.TwilioRecordings.BaseAddress;
+    c.Timeout = TimeSpan.FromSeconds(30);
+});
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddVoiceRuntime();

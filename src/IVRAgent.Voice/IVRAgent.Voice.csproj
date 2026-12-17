@@ -16,4 +16,8 @@
     <ProjectReference Include="..\IVRAgent.Domain\IVRAgent.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="PDFsharp-MigraDoc" Version="6.2.4" />
+  </ItemGroup>
+
 </Project>

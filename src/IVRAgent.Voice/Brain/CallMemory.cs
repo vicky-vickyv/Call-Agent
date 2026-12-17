@@ -10,8 +10,8 @@ public sealed record SubmitCheck(bool Ok, string? Code, string? Error);
 // What the agent has learned in this call, and the rules about when it may act on it. Code, not GPT, decides:
 //   • a detail is stored only if it passes its check (a phone number needs 7 to 15 digits, an email needs an @);
 //   • the details can be read back only when every required one is known;
-//   • a request can be submitted only after the read-back, only after the CALLER has spoken again since
-//     (their "yes"), only if nothing changed since the read-back, and only once.
+//   • a request can be submitted only after the read-back was heard in full, only after the CALLER has said a clear yes
+//     to it (their own words, checked here: CallerYes), only if nothing changed since the read-back, and only once.
 // Not thread-safe: the brain calls it under its own lock.
 public sealed partial class CallMemory
 {
@@ -21,6 +21,8 @@ public sealed partial class CallMemory
     private string? _readBackSnapshot;
     private int _readBackTurn = -1;
     private bool _readBackAgain;
+    private Dictionary<string, string>? _heard;   // the values of the last read-back, as the caller heard them; null: none, or it was cut off
+    private int _yesTurn = -1;   // the caller turn whose words were a clear yes to the current read-back; -1: none (9 Dec 2026: the model alone decided it, and "no" was saved)
     private const int TurnsForYes = 2;   // the caller's answer to the read-back: their next turn, or the one after a short question of theirs   // the caller went back to a detail after the read-back, even to the same value: read them back again
 
     // confirmBefore false (the flow says so): no read-back and no yes are needed, only the required details
@@ -103,10 +105,19 @@ public sealed partial class CallMemory
     // The flow's read-back sentence (FlowCompletion.ReadBack); null: each detail with its label
     public string? ReadBackText { get; init; }
 
+    // Each known detail as it is said, phone numbers in their groups
+    public IReadOnlyDictionary<string, string> SpokenValues() => _fields.Where(f => _values.ContainsKey(f.Name)).ToDictionary(f => f.Name,
+        f => f.Kind.Equals("phone", StringComparison.OrdinalIgnoreCase) ? SpokenNumbers.Speakable(_values[f.Name]) : _values[f.Name].TrimEnd(' ', '.'));
+
+    // The details that differ from what the caller last heard read back (empty: none differ). Null: nothing was read back, or the caller did not hear it all: everything is to be read
+    public IReadOnlyList<string>? ChangedSinceReadBack() => _heard is null ? null
+        : _fields.Where(f => _values.TryGetValue(f.Name, out var v) && (!_heard.TryGetValue(f.Name, out var before) || before != v)).Select(f => f.Name).ToList();
+
+    public void ReadBackNotHeard() => _heard = null;
+
     public string Summary()
     {
-        var spoken = _fields.Where(f => _values.ContainsKey(f.Name)).ToDictionary(f => f.Name,
-            f => f.Kind.Equals("phone", StringComparison.OrdinalIgnoreCase) ? SpokenNumbers.Speakable(_values[f.Name]) : _values[f.Name].TrimEnd(' ', '.'));
+        var spoken = SpokenValues();
         if (!string.IsNullOrWhiteSpace(ReadBackText) && FlowText.Names(ReadBackText).All(spoken.ContainsKey))
             return FlowText.Fill(ReadBackText, spoken).Trim();
         return string.Join(". ", _fields.Where(f => spoken.ContainsKey(f.Name)).Select(f => $"{Capitalise(f.Label)}: {spoken[f.Name]}")) + ".";
@@ -148,7 +159,25 @@ public sealed partial class CallMemory
         _readBackSnapshot = Snapshot();
         _readBackTurn = Turn;
         _readBackAgain = false;
+        _heard = new Dictionary<string, string>(_values, StringComparer.OrdinalIgnoreCase);
+        _yesTurn = -1;   // a yes answers one read-back: this one needs its own
     }
+
+    // The caller's words of the current turn (the whole turn, when they kept talking). After a read-back they heard, a clear yes is
+    // recorded; a no, a correction or a hesitation takes back an earlier one; anything else (a question, "okay") changes nothing.
+    public void NoteCallerWords(string words)
+    {
+        if (!_confirmBefore || RequestSubmitted || _readBackSnapshot is null || _heard is null || Turn <= _readBackTurn)
+            return;
+        switch (CallerYes.Of(words))
+        {
+            case CallerYes.Answer.Yes: _yesTurn = Turn; break;
+            case CallerYes.Answer.NotYes: _yesTurn = -1; break;
+        }
+    }
+
+    // The caller said a clear yes to the read-back as the details are now
+    public bool YesHeard => _yesTurn > _readBackTurn && _readBackSnapshot is not null && _readBackSnapshot == Snapshot();
 
     public SubmitCheck CheckSubmit(bool callerConfirmed)
     {
@@ -158,8 +187,6 @@ public sealed partial class CallMemory
             return new(false, "missing_details", Policy.Policy.Current.Text("submitMissing", ("missing", string.Join(", ", MissingRequired))));
         if (!_confirmBefore)
             return new(true, null, null);   // this flow needs no read-back and no yes
-        if (!callerConfirmed)
-            return new(false, "not_confirmed", Policy.Policy.Current.Text("submitNotConfirmed"));
         if (_readBackSnapshot is null)
             return new(false, "no_read_back", Policy.Policy.Current.Text("submitNoReadBack"));
         if (Turn <= _readBackTurn)
@@ -171,6 +198,13 @@ public sealed partial class CallMemory
             _readBackAgain = true;   // the system reads them back again in this reply
             return new(false, "read_back_too_long_ago", Policy.Policy.Current.Text("submitStale"));
         }
+        if (_heard is null)
+        {
+            _readBackAgain = true;   // the caller cut the read-back off: the system reads them back again in this reply
+            return new(false, "read_back_not_heard", Policy.Policy.Current.Text("submitNotHeard"));
+        }
+        if (!callerConfirmed)
+            return new(false, "not_confirmed", Policy.Policy.Current.Text("submitNotConfirmed"));
         return new(true, null, null);
     }
 

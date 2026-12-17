@@ -1,0 +1,166 @@
+// The fixed reports a verified caller can have emailed. A caller only NAMES a report: nothing in it can be filtered or changed by them.
+// To change or add a report, edit this file and restart the app.
+//
+//   realms   which client database, which flow offers its reports, how the caller's address is read ("email") and, unless the flow's own
+//            user rule is used, how an active user is read ("user"). @id is the caller.
+//   parts    pieces of SQL used by several reports, written as {name} in a query. THE "WHO MAY SEE WHAT" RULES ARE HERE: keep them in every query.
+//   reports  "spoken" is how the agent says it, "asked" the words that pick it (the first report of a realm that matches wins, so a particular
+//            word such as issues comes before a general one such as project). Every query is one read-only SELECT; its column names are the
+//            headings in the PDF. A query may be written as a list of lines.
+{
+  "realms": {
+    "Projects": {
+      "flow": "tracking_desk",
+      "email": "SELECT TOP (1) Email AS email FROM dbo.aspnet_Membership WHERE UserId = @id AND IsApproved = 1 AND IsLockedOut = 0"
+    },
+    "Sales": {
+      "flow": "quotes_desk",
+      "email": "SELECT TOP (1) Email AS email FROM dbo.Users WHERE Net_UserID = @id AND IsActive = 1",
+      "user": "SELECT TOP (1) FirstName AS first_name FROM dbo.Users WHERE Net_UserID = @id AND IsActive = 1"
+    }
+  },
+
+  "parts": {
+    "myProjects": "ISNULL(p.bArchive, 0) = 0 AND (@admin = 1 OR p.lProjectID IN (SELECT g.lProjectID FROM dbo.tblProjectUserGroups g WHERE g.lUserGroupID = @group))",
+    "tests": "(SELECT s.lProjectID, d.dSigned FROM dbo.tblTestData d JOIN dbo.tblProjectScripts s ON s.lProjectScriptID = d.lProjectScriptID UNION ALL SELECT s.lProjectID, d.dSigned FROM dbo.tblAssetTestData d JOIN dbo.tblProjectScripts s ON s.lProjectScriptID = d.lProjectScriptID)",
+    "liveQuotes": "ISNULL(q.IsArchieved, 0) = 0 AND EXISTS (SELECT 1 FROM dbo.Users me WHERE me.Net_UserID = @id AND me.IsActive = 1)",
+    "quoteList": [
+      "SELECT q.QuoteID AS [Quote], CASE WHEN q.QuoteDate >= '20200101' THEN CONVERT(varchar(12), q.QuoteDate, 107) END AS [Date],",
+      "COALESCE(s.StatusType, 'No status') AS [Status], LTRIM(RTRIM(CONCAT(c.FirstName, ' ', c.LastName))) AS [Client], e.EquipmentName AS [Equipment],",
+      "st.ServiceType AS [Service type] FROM dbo.Quotes q LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID",
+      "LEFT JOIN dbo.Clients c ON c.ClientID = q.ClientID LEFT JOIN dbo.Equipment e ON e.EquipmentID = q.EquipmentID",
+      "LEFT JOIN dbo.ServiceTypes st ON st.ServiceTypeID = q.ServiceTypeID"
+    ]
+  },
+
+  "reports": [
+    {
+      "key": "open_issues", "realm": "Projects", "spoken": "open issues", "title": "Open issues",
+      "asked": "\\b(issues?|faults?|deficienc\\w+)\\b",
+      "sections": [ {
+        "heading": "Issues not yet closed",
+        "sql": [
+          "SELECT p.sProjectID AS [Project], i.DeficiencyDescription AS [Issue], e.sName AS [Equipment], k.Description AS [Category],",
+          "s.Description AS [Status], CONVERT(varchar(12), i.datIssueInitiated, 107) AS [Raised],",
+          "CASE WHEN i.datResolvedBy > '20000101' THEN CONVERT(varchar(12), i.datResolvedBy, 107) END AS [Resolve by],",
+          "CASE WHEN i.datResolvedBy > '20000101' AND i.datResolvedBy < CAST(GETDATE() AS date) THEN 'Yes' END AS [Overdue]",
+          "FROM dbo.tblDeficiency i JOIN dbo.tblProjects p ON p.lProjectID = i.lProjectID",
+          "LEFT JOIN dbo.tblDeficiencyStatus s ON s.DeficiencyStatusID = i.DeficiencyStatusID",
+          "LEFT JOIN dbo.tblDeficiencyCategory k ON k.DeficiencyCategoryID = i.lCategoryID",
+          "LEFT JOIN dbo.tblProjectEquipment e ON e.lProjectEquipmentID = i.EquipID AND e.lProjectID = i.lProjectID",
+          "WHERE {myProjects} AND ISNULL(s.Description, '') <> 'Closed' ORDER BY p.sProjectID, i.datIssueInitiated DESC"
+        ]
+      } ]
+    },
+    {
+      "key": "test_results", "realm": "Projects", "spoken": "test results", "title": "Test results",
+      "asked": "\\b(tests?|testing|signed|unsigned)\\b",
+      "sections": [
+        {
+          "heading": "Signed and unsigned tests by project",
+          "sql": [
+            "SELECT p.sProjectID AS [Project], (SELECT COUNT(*) FROM {tests} t WHERE t.lProjectID = p.lProjectID) AS [Tests],",
+            "(SELECT COUNT(*) FROM {tests} t WHERE t.lProjectID = p.lProjectID AND t.dSigned IS NOT NULL) AS [Signed],",
+            "(SELECT COUNT(*) FROM {tests} t WHERE t.lProjectID = p.lProjectID AND t.dSigned IS NULL) AS [Not signed]",
+            "FROM dbo.tblProjects p WHERE {myProjects} ORDER BY p.sProjectID"
+          ]
+        },
+        {
+          "heading": "Equipment tests with a failed item",
+          "sql": [
+            "SELECT p.sProjectID AS [Project], e.sName AS [Equipment], e.sTag AS [Tag], r.chrTitle AS [Test], COUNT(*) AS [Failed items],",
+            "CASE WHEN d.dSigned IS NULL THEN 'No' ELSE 'Yes' END AS [Signed]",
+            "FROM dbo.tblTestDataItem i JOIN dbo.tblTestData d ON d.lTestDataID = i.lTestDataID",
+            "JOIN dbo.tblProjectEquipment e ON e.lProjectEquipmentID = d.lPEquipmentID JOIN dbo.tblProjects p ON p.lProjectID = e.lProjectID",
+            "LEFT JOIN dbo.tblProjectScripts r ON r.lProjectScriptID = d.lProjectScriptID",
+            "WHERE {myProjects} AND i.bFailed = 1 GROUP BY p.sProjectID, d.lTestDataID, e.sName, e.sTag, r.chrTitle, d.dSigned ORDER BY p.sProjectID, e.sName, r.chrTitle"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "equipment_progress", "realm": "Projects", "spoken": "equipment progress", "title": "Equipment progress",
+      "asked": "\\b(progress|equipment|levels?)\\b",
+      "sections": [ {
+        "heading": "Pieces of equipment at each level",
+        "sql": [
+          "SELECT p.sProjectID AS [Project], COALESCE(l.sLevel, 'Not started') AS [Level], COUNT(*) AS [Pieces]",
+          "FROM dbo.tblProjectEquipment e JOIN dbo.tblProjects p ON p.lProjectID = e.lProjectID",
+          "LEFT JOIN dbo.tblProjectLevels l ON l.lPLevelID = e.CurrentLevel WHERE {myProjects}",
+          "GROUP BY p.sProjectID, COALESCE(l.sLevel, 'Not started') ORDER BY p.sProjectID, [Level]"
+        ]
+      } ]
+    },
+    {
+      "key": "project_summary", "realm": "Projects", "spoken": "project summary", "title": "Project summary",
+      "asked": "\\b(summary|status|overview|projects?)\\b",
+      "sections": [ {
+        "heading": "Your projects",
+        "sql": [
+          "SELECT p.sProjectID AS [Project], (SELECT s.ProjectStatus FROM dbo.tblProjectStatus s WHERE s.lProjectStatusID = p.lProjectStatusID) AS [Status],",
+          "CONVERT(varchar(12), p.dStartDate, 107) AS [Started],",
+          "(SELECT COUNT(*) FROM dbo.tblProjectEquipment e WHERE e.lProjectID = p.lProjectID) AS [Equipment],",
+          "(SELECT COUNT(*) FROM dbo.Assets a WHERE a.ProjectID = p.lProjectID AND a.IsActive = 1) AS [Assets],",
+          "(SELECT COUNT(*) FROM {tests} t WHERE t.lProjectID = p.lProjectID) AS [Tests],",
+          "(SELECT COUNT(*) FROM {tests} t WHERE t.lProjectID = p.lProjectID AND t.dSigned IS NOT NULL) AS [Signed],",
+          "(SELECT COUNT(*) FROM dbo.tblDeficiency i JOIN dbo.tblDeficiencyStatus s ON s.DeficiencyStatusID = i.DeficiencyStatusID",
+          "WHERE i.lProjectID = p.lProjectID AND s.Description = 'Open') AS [Open issues]",
+          "FROM dbo.tblProjects p WHERE {myProjects} ORDER BY p.sProjectID"
+        ]
+      } ]
+    },
+
+    {
+      "key": "vendor_quotes_waiting", "realm": "Sales", "spoken": "vendor quotes waiting", "title": "Vendor quotes waiting",
+      "asked": "\\b(vendors?|suppliers?|waiting|pending)\\b",
+      "sections": [ {
+        "heading": "Vendor quotes not yet accepted",
+        "sql": [
+          "SELECT vq.QuoteID AS [Quote], COALESCE(v.VendorName, 'Not assigned') AS [Vendor], COALESCE(vs.VendorQuoteStatusName, 'No status') AS [Status],",
+          "CASE WHEN vq.SentDate >= '20200101' THEN CONVERT(varchar(12), vq.SentDate, 107) END AS [Sent]",
+          "FROM dbo.VendorQuotes vq JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.Vendors v ON v.VendorID = vq.VendorID",
+          "LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID WHERE {liveQuotes}",
+          "AND COALESCE(vs.VendorQuoteStatusName, '') NOT IN ('Quote Accepted', 'Quote Approved', 'Quote Completed') ORDER BY vq.SentDate DESC, vq.QuoteID DESC"
+        ]
+      } ]
+    },
+    {
+      "key": "new_quotes", "realm": "Sales", "spoken": "new quotes", "title": "New quotes",
+      "asked": "\\b(new|recent|latest|month)\\b",
+      "sections": [ {
+        "heading": "Quotes dated in the last 30 days",
+        "sql": "{quoteList} WHERE {liveQuotes} AND q.QuoteDate >= DATEADD(day, -30, CAST(GETDATE() AS date)) ORDER BY q.QuoteDate DESC, q.QuoteID DESC"
+      } ]
+    },
+    {
+      "key": "open_quotes", "realm": "Sales", "spoken": "open quotes", "title": "Open quotes",
+      "asked": "\\b(open|outstanding|active)\\b",
+      "sections": [ {
+        "heading": "Quotes not yet accepted or completed",
+        "sql": "{quoteList} WHERE {liveQuotes} AND COALESCE(s.StatusType, '') NOT IN ('Accepted', 'Supplier Accepted', 'Completed') ORDER BY q.QuoteDate DESC, q.QuoteID DESC"
+      } ]
+    },
+    {
+      "key": "quote_status_summary", "realm": "Sales", "spoken": "quote status summary", "title": "Quote status summary",
+      "asked": "\\b(summary|status|overview|quotes?)\\b",
+      "sections": [
+        {
+          "heading": "Active quotes by status",
+          "sql": [
+            "SELECT COALESCE(s.StatusType, 'No status') AS [Status], COUNT(*) AS [Quotes] FROM dbo.Quotes q",
+            "LEFT JOIN dbo.QuoteStatus s ON s.QuoteStatusID = q.QuoteStatusID WHERE {liveQuotes}",
+            "GROUP BY COALESCE(s.StatusType, 'No status') ORDER BY [Status]"
+          ]
+        },
+        {
+          "heading": "Vendor quotes by status",
+          "sql": [
+            "SELECT COALESCE(vs.VendorQuoteStatusName, 'No status') AS [Status], COUNT(*) AS [Vendor quotes] FROM dbo.VendorQuotes vq",
+            "JOIN dbo.Quotes q ON q.QuoteID = vq.QuoteID LEFT JOIN dbo.VendorQuoteStatus vs ON vs.VendorQuoteStatusID = vq.VendorQuoteStatusID",
+            "WHERE {liveQuotes} GROUP BY COALESCE(vs.VendorQuoteStatusName, 'No status') ORDER BY [Status]"
+          ]
+        }
+      ]
+    }
+  ]
+}

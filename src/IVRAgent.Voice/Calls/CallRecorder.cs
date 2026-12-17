@@ -63,7 +63,6 @@ public sealed class CallRecorder : IDisposable
     }
 
     public string FinalPath => _finalPath;
-    public string PartPath => _partPath;
 
     // Why the recording stopped early, or null
     public string? Failure

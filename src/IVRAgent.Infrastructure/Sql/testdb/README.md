@@ -1,6 +1,6 @@
 # IVR_SampleDb: the test database and the test card
 
-A small, invented stand-in for a real projects database. The call agent only **reads** it (`ConnectionStrings:Projects`). It has the same table and column
+A small, invented sample database. The call agent only **reads** it (`ConnectionStrings:Projects`). It has the table and column
 names for the 17 tables the flows read, so a flow written for one runs on the other; moving to the real database is a change of connection string. Everything in it is
 invented: the owner ("Harlow"), the people, the projects, the equipment. Phone numbers are in the 555-01xx range, e-mail addresses end in `.example`.
 

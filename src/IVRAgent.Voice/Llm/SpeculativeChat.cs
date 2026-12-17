@@ -29,6 +29,8 @@ public sealed class SpeculativeChat : IChatStreamer
         public required CancellationTokenSource Cts { get; init; }
         public required long StartedAt { get; init; }
         public Task? Task { get; set; }
+        public required int PromptEstimate { get; init; }
+        public volatile ChatUsage? Usage;   // what the model reported, when the answer got that far
     }
 
     private readonly IChatStreamer _inner;
@@ -43,6 +45,10 @@ public sealed class SpeculativeChat : IChatStreamer
         _tag = tag;
         _logger = logger;
     }
+
+    // An early answer that is thrown away is still paid for. The call is told what it cost: what the model reported, or, when it was stopped
+    // before it could, the request's size estimated at four characters a token.
+    public Action<ChatUsage>? ThrownAway { get; set; }
 
     // How many speculations were used and thrown away in this call (for the log and the tests)
     public int Used { get; private set; }
@@ -69,6 +75,8 @@ public sealed class SpeculativeChat : IChatStreamer
                 Buffer = Channel.CreateUnbounded<ChatDelta>(),
                 Cts = new CancellationTokenSource(),
                 StartedAt = Stopwatch.GetTimestamp(),
+                PromptEstimate = (messages.Sum(m => (m.Content?.Length ?? 0) + (m.ToolCalls?.Sum(c => c.ArgumentsJson.Length) ?? 0))
+                    + (tools?.Sum(t => t.ParametersJsonSchema.Length) ?? 0)) / 4,
             };
             _current = speculation;
         }
@@ -79,7 +87,11 @@ public sealed class SpeculativeChat : IChatStreamer
             try
             {
                 await foreach (var delta in _inner.StreamAsync(messages, tools, _tag, speculation.Cts.Token, forceTool))
+                {
+                    if (delta is UsageDelta used)
+                        speculation.Usage = used.Usage;
                     speculation.Buffer.Writer.TryWrite(delta);
+                }
                 speculation.Buffer.Writer.TryComplete();
             }
             catch (OperationCanceledException)
@@ -119,6 +131,7 @@ public sealed class SpeculativeChat : IChatStreamer
         Discarded++;
         _logger.LogInformation("SPECULATE [{Tag}] discarded the early answer to \"{Heard}\": {Why}", _tag, speculation.Heard, why);
         try { speculation.Cts.Cancel(); } catch (ObjectDisposedException) { }
+        ThrownAway?.Invoke(speculation.Usage ?? new ChatUsage(speculation.PromptEstimate, 0, 0, _inner.Model));
     }
 
     public async IAsyncEnumerable<ChatDelta> StreamAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolDefinition>? tools, string tag,

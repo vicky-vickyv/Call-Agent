@@ -1,13 +1,54 @@
 namespace IVRAgent.Voice.Brain;
 
-// What the lookups of ONE call have learned: the values a verifying query remembered (a verified company, say) and how many times each
-// verifying query missed. It belongs to the call, not to a flow, so it survives a hand-off. Used from the reply task and the event loop.
-public sealed class LookupState
+// What belongs to the CALL, whichever flow it is in: what the number says about the caller (known, never verified), how many times each verifying
+// query missed (a new flow gives no new tries), and the words the speech recogniser listens for. Nothing a flow looked up or verified is here.
+public sealed class CallIdentity
 {
+    internal readonly object Gate = new();
+    internal readonly Dictionary<string, string> Known = new(StringComparer.OrdinalIgnoreCase);
+    internal readonly Dictionary<string, int> Misses = new(StringComparer.OrdinalIgnoreCase);
+    internal readonly List<string> Keyterms = [];
+
+    public event Action<IReadOnlyList<string>>? KeytermsChanged;
+
+    // The number is on file somewhere (for the call's record)
+    internal bool AnyKnown
+    {
+        get
+        {
+            lock (Gate)
+                return Known.Count > 0;
+        }
+    }
+
+    // The named values, for the application's own lines
+    internal Dictionary<string, string> Values(IReadOnlySet<string> names)
+    {
+        lock (Gate)
+            return Known.Where(k => names.Contains(k.Key)).ToDictionary(k => k.Key, k => k.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal void RaiseKeyterms(IReadOnlyList<string> all) => KeytermsChanged?.Invoke(all);
+
+    internal void Clear()
+    {
+        lock (Gate)
+        {
+            Known.Clear();
+            Misses.Clear();
+            Keyterms.Clear();
+        }
+    }
+}
+
+// What the lookups of ONE FLOW in one call have learned: the values its verifying query remembered, the rows, the figures and names it may say, and what is
+// in hand. The call's own (CallIdentity) is shared with the other flows' states. Used from the reply task and the event loop.
+public sealed class LookupState(CallIdentity? identity = null)
+{
+    private readonly Dictionary<string, string> _held = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
+    private readonly CallIdentity _call = identity ?? new CallIdentity();
     private readonly Dictionary<string, string> _remembered = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> _known = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, int> _misses = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyDictionary<string, string> Remembered
     {
@@ -18,19 +59,22 @@ public sealed class LookupState
         }
     }
 
-    // What the call recognised the caller by (the number): known, not verified
+    // The names of the call's identity this flow may use (null: all). Set by the application from the flow's definition, never by a model.
+    internal IReadOnlySet<string>? Scope { get; set; }
+
+    private bool InScope(string name) => Scope is null || Scope.Contains(name);
+
+    // What the call recognised the caller by (the number), as far as it is this flow's: known, not verified
     public IReadOnlyDictionary<string, string> Known
     {
         get
         {
-            lock (_gate)
-                return new Dictionary<string, string>(_known, StringComparer.OrdinalIgnoreCase);
+            lock (_call.Gate)
+                return _call.Known.Where(k => InScope(k.Key)).ToDictionary(k => k.Key, k => k.Value, StringComparer.OrdinalIgnoreCase);
         }
     }
 
     // What the call is about (a flow query's "holds": the quote the caller asked about): the value of an argument of the last lookup that found something. Shown to the model as "in hand".
-    private readonly Dictionary<string, string> _held = new(StringComparer.OrdinalIgnoreCase);
-
     public IReadOnlyDictionary<string, string> Held
     {
         get
@@ -40,7 +84,6 @@ public sealed class LookupState
         }
     }
 
-    // A value the caller's lookup used: cut to a short plain text before it goes into a prompt
     public void Hold(string key, string value)
     {
         var clean = new string(value.Where(c => !char.IsControl(c)).ToArray()).Trim();
@@ -54,18 +97,22 @@ public sealed class LookupState
     public bool TryGet(string name, out string value)
     {
         lock (_gate)
-        {
             if (_remembered.TryGetValue(name, out value!))
                 return true;
-            return _known.TryGetValue(name, out value!);
+        lock (_call.Gate)
+        {
+            if (InScope(name))
+                return _call.Known.TryGetValue(name, out value!);
+            value = null!;
+            return false;
         }
     }
 
     public void SetKnown(IEnumerable<KeyValuePair<string, string>> values)
     {
-        lock (_gate)
+        lock (_call.Gate)
             foreach (var (key, value) in values)
-                _known[key] = value;
+                _call.Known[key] = value;
     }
 
     public void Remember(IEnumerable<KeyValuePair<string, string>> values)
@@ -77,8 +124,8 @@ public sealed class LookupState
 
     public int Misses(string query)
     {
-        lock (_gate)
-            return _misses.GetValueOrDefault(query);
+        lock (_call.Gate)
+            return _call.Misses.GetValueOrDefault(query);
     }
 
     // What this call's lookups have answered, by query and values: the same lookup asked again is answered from here (no database, no wait), and the rows are kept in the
@@ -208,7 +255,7 @@ public sealed class LookupState
             return _results.Values.Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).Where(n => !shown.Contains(n)).ToList();
     }
 
-    // The figures the lookups of this call have given (every number in their rows): what the agent may say about a caller's data. Kept for the whole call.
+    // The figures the lookups of this flow have given (every number in their rows): what the agent may say about a caller's data. Kept for the whole call.
     private readonly HashSet<decimal> _facts = [];
 
     public void AddFacts(IEnumerable<decimal> numbers)
@@ -248,27 +295,43 @@ public sealed class LookupState
 
     // Words from the rows of this call's lookups that the speech recogniser should listen for (a flow query's "keyterms": the project names, say). Raised with all of them
     // each time a new one is added, outside the lock.
-    private readonly List<string> _keyterms = [];
-
-    public event Action<IReadOnlyList<string>>? KeytermsChanged;
-
     public void AddKeyterms(IEnumerable<string> terms)
     {
         List<string> all;
-        lock (_gate)
+        lock (_call.Gate)
         {
             var added = false;
             foreach (var term in terms.Select(t => t.Trim()).Where(t => t.Length > 0))
-                if (!_keyterms.Contains(term, StringComparer.OrdinalIgnoreCase))
+                if (!_call.Keyterms.Contains(term, StringComparer.OrdinalIgnoreCase))
                 {
-                    _keyterms.Add(term);
+                    _call.Keyterms.Add(term);
                     added = true;
                 }
             if (!added)
                 return;
-            all = [.. _keyterms];
+            all = [.. _call.Keyterms];
         }
-        KeytermsChanged?.Invoke(all);
+        _call.RaiseKeyterms(all);
+    }
+
+    public event Action<IReadOnlyList<string>>? KeytermsChanged
+    {
+        add => _call.KeytermsChanged += value;
+        remove => _call.KeytermsChanged -= value;
+    }
+
+    // The call is over: nothing this flow learned is kept
+    internal void Clear()
+    {
+        lock (_gate)
+        {
+            _remembered.Clear();
+            _held.Clear();
+            _results.Clear();
+            _resultOrder.Clear();
+            _facts.Clear();
+            _words.Clear();
+        }
     }
 
     // Wrong verification attempts in all, for the call's history (a count)
@@ -276,14 +339,14 @@ public sealed class LookupState
     {
         get
         {
-            lock (_gate)
-                return _misses.Values.Sum();
+            lock (_call.Gate)
+                return _call.Misses.Values.Sum();
         }
     }
 
     public int AddMiss(string query)
     {
-        lock (_gate)
-            return _misses[query] = _misses.GetValueOrDefault(query) + 1;
+        lock (_call.Gate)
+            return _call.Misses[query] = _call.Misses.GetValueOrDefault(query) + 1;
     }
 }

@@ -31,7 +31,7 @@
   //     { "known": [ "known_sales_user_id" ], "say": "Press 4 for quotes or 3 for the team, or just tell me what you need." }
   //   ],
   "menu": {
-    "say": "Press 1 for project details, 2 for a demo, 3 for marketing, 4 for quotes, or just tell me.",
+    "say": "Press 1 for project details, 2 for a demo, 3 for marketing, 4 for quotes, 5 for app support, or just tell me.",
     "repeatKey": "0",
     "options": [
       // a fixed line, no request to the model: a caller the number is on file for is asked for the passcode; any other is told that project details go to a registered number
@@ -46,7 +46,11 @@
       { "key": "4", "label": "quotes", "flow": "quotes_desk",
         "say": "Quote information is only given to a registered staff phone number. If you'd like me to pass a message to the team, tell me what it is.",
         "knownBy": "known_sales_user_id",
-        "sayKnown": "Sure, the quotes. Please type your passcode on the keypad, then press the pound key." }
+        "sayKnown": "Sure, the quotes. Please type your passcode on the keypad, then press the pound key." },
+      // a problem with an app itself (it crashes, shows an error), mailed to the support team. No "knownBy": a number known in either database is enough
+      { "key": "5", "label": "app support", "flow": "app_support",
+        "say": "App support is only given to a registered phone number. If you'd like me to pass a message to the team, tell me what it is.",
+        "sayKnown": "Sure, app support. Please type your passcode on the keypad, then press the pound key." }
     ]
   },
 
@@ -116,13 +120,14 @@
   },
 
   "handoffs": [
-    { "to": "tracking_desk", "when": "the caller wants their project details: their projects, equipment, assets, tests or issues", "say": "Sure, your project details." },
+    { "to": "tracking_desk", "when": "the caller wants their project details: their projects, equipment, assets, tests or issues, or asks about a project, site or piece of equipment by name", "say": "Sure, your project details." },
     { "to": "demo_request", "when": "the caller wants a demo of the product, or to see how it works", "say": "Sure, let's set up a demo request." },
     { "to": "quotes_desk", "when": "the caller wants to know about quotes, vendors' quotes or the status of a quote", "say": "Sure, the quotes." }
   ],
 
   "rules": [
     "You only send the caller to the right assistant. As soon as you know what they want, hand over with hand_off: never ask for their details yourself.",
+    "You do not know the names of their projects, sites or equipment. \"Tell me about Riverbend\", or a question about how some name you don't know is going, is about their project details: hand over, and never say you have no information about it.",
     "If the caller asks for something else (the weather, prices, anything), never only say you cannot help: in the same short sentence say that you can help with their project details, the quotes or book a demo, and ask which one they want.",
     "If the caller asks what the keys do, tell them what the menu says.",
     "If the caller asks to speak to a person, to sales or to marketing, tell them in one short sentence to press 3 on their keypad."
